@@ -1,4 +1,7 @@
+import SyncPauseFields from './SyncPauseFields.js';
+
 export default {
+  components:{SyncPauseFields},
   props:['api','account'],
   data(){
     return {settings:null,loading:false,saving:false,error:'',notice:''};
@@ -27,8 +30,8 @@ export default {
     <summary>已出货物流轨迹自动同步</summary>
     <p class="scope-note">依次查询已打包、已揽收、运输中和未查过的国内快递单。同一快递单号每轮只查一次。请保持妙手订单页打开。</p>
     <p v-if="loading" role="status">正在读取设置…</p>
-    <form v-if="settings" @submit.prevent="save" @input="notice=''">
-      <label><input v-model="settings.enabled" :disabled="saving" type="checkbox"> 启用物流轨迹自动同步</label>
+    <form v-if="settings" class="logistics-sync-settings" @submit.prevent="save" @input="notice=''">
+      <label class="sync-enabled"><input v-model="settings.enabled" :disabled="saving" type="checkbox"> 启用物流轨迹自动同步</label>
       <fieldset>
         <legend>轮次间隔（分钟）</legend>
         <label>最短<input v-model.number="settings.minMinutes" type="number" min="1" max="1440" step="1" required :disabled="saving"></label>
@@ -39,6 +42,7 @@ export default {
         <label>最短<input v-model.number="settings.minSeconds" type="number" min="1" max="300" step="1" required :disabled="saving"></label>
         <label>最长<input v-model.number="settings.maxSeconds" type="number" :min="settings.minSeconds || 1" max="300" step="1" required :disabled="saving"></label>
       </fieldset>
+      <SyncPauseFields v-model:start="settings.pauseStart" v-model:end="settings.pauseEnd" :disabled="saving"/>
       <button :disabled="saving">{{saving?'正在保存…':'保存轨迹同步设置'}}</button>
     </form>
     <p v-if="notice" role="status">{{notice}}</p>

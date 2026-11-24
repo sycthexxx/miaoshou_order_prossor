@@ -1,9 +1,9 @@
 (()=>{
  const offerId=url=>{try{const u=new URL(url);return u.protocol==='https:'&&u.hostname==='detail.1688.com'?u.pathname.match(/^\/offer\/(\d+)\.html$/)?.[1]||'':''}catch{return ''}};
  const normalize=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/\s+/g,'').trim();
- const tokens=spec=>[...new Set(String(spec).split(/[,，;；|/]+/).map(normalize).filter(Boolean))];
- function snapshot(p,allowEmpty=false){
-  if(p?.version!==1||!offerId(p.url)||offerId(p.url)!==p.offerId||!Array.isArray(p.variants)||(!allowEmpty&&!p.variants.length)||p.variants.length>1000)throw Error('采购清单格式无效');
+ const tokens=spec=>[...new Set((Array.isArray(spec)?spec:String(spec).split(/[,，;；|/]+/)).map(normalize).filter(Boolean))];
+ function snapshot(p){
+  if(p?.version!==1||!offerId(p.url)||offerId(p.url)!==p.offerId||!Array.isArray(p.variants)||!p.variants.length||p.variants.length>1000)throw Error('采购清单格式无效');
   const variants=new Map(),images=new Map();
   for(const v of p.variants){if(typeof v.spec!=='string'||!v.spec.trim()||v.spec.length>300||!Number.isSafeInteger(v.quantity)||v.quantity<=0)throw Error('采购规格或数量无效');variants.set(v.spec,(variants.get(v.spec)||0)+v.quantity);images.set(v.spec,[...new Set([...(images.get(v.spec)||[]),...(Array.isArray(v.images)?v.images:[])])].filter(u=>{try{const url=new URL(u);return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password}catch{return false}}).slice(0,6))}
   if(!Number.isFinite((typeof p.createdAt==='number'?p.createdAt:Date.parse(p.createdAt))))throw Error('缺少采购汇总时间，请刷新工作台');
@@ -16,9 +16,9 @@
  function reconcile(variants, readings, ledger, active, bindings={}, valid=true){
   if(!valid){ledger.clear();return new Map(variants.map(v=>[v.spec,{quantity:null,cached:false}]))}
   const keys=new Map(),out=new Map();
-  for(const v of variants){const key=tokens(bindings[v.spec]?.alias||v.spec).sort().join('|');keys.set(key,(keys.get(key)||0)+1)}
+  for(const v of variants){const binding=bindings[v.spec],key=JSON.stringify(tokens(binding?.parts||binding?.alias||v.spec).sort());keys.set(key,(keys.get(key)||0)+1)}
   for(const v of variants){
-   const parts=tokens(bindings[v.spec]?.alias||v.spec),key=parts.slice().sort().join('|');
+   const binding=bindings[v.spec],parts=tokens(binding?.parts||binding?.alias||v.spec),key=JSON.stringify(parts.slice().sort());
    let old=ledger.get(v.spec);if(old?.key!==key){ledger.delete(v.spec);old=null}
    const n=readings.get(v.spec)??null;
    if(keys.get(key)>1){ledger.delete(v.spec);out.set(v.spec,{quantity:null,cached:false});continue}

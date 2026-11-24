@@ -35,6 +35,9 @@ func TestFirstMileSettingsAndHistory(t *testing.T) {
 		{"PUT", "/settings", `{"enabled":true,"intervalMinutes":0}`, "", 400},
 		{"PUT", "/settings", `{"enabled":false,"intervalMinutes":15}`, `"enabled":false`, 200},
 		{"GET", "/settings", "", `"intervalMinutes":15`, 200},
+		{"PUT", "/settings", `{"enabled":false,"intervalMinutes":15,"pauseStart":"01:00"}`, "", 400},
+		{"PUT", "/settings", `{"enabled":false,"intervalMinutes":15,"pauseStart":"01:00","pauseEnd":"08:00"}`, `"pauseEnd":"08:00"`, 200},
+		{"GET", "/settings", "", `"pauseStart":"01:00"`, 200},
 		{"GET", "/runs", "", `"runs":[]`, 200},
 	} {
 		w := authRequest(h, nil, check.method, path+check.suffix, check.body)

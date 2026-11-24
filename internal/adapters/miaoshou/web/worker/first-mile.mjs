@@ -202,11 +202,28 @@ export async function syncFirstMile(session, report = {
   }
 }
 
+const clockPattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+export function firstMilePaused(settings, now = Date.now()) {
+  if (!settings.pauseStart) return false;
+  const clock = new Date(now + 8 * 60 * 60 * 1000).toISOString().slice(11,16);
+  const {pauseStart, pauseEnd} = settings;
+  return pauseStart < pauseEnd ? clock >= pauseStart && clock < pauseEnd
+    : clock >= pauseStart || clock < pauseEnd;
+}
+
 export async function readFirstMileSettings(dir) {
   try {
     const settings = JSON.parse(await readFile(path.join(dir,'first-mile-settings.json'), 'utf8'));
     if (typeof settings.enabled !== 'boolean' || !Number.isInteger(settings.intervalMinutes) ||
         settings.intervalMinutes < 1 || settings.intervalMinutes > 1440) throw new Error('头程同步设置无效');
+    const {pauseStart = '', pauseEnd = ''} = settings;
+    if (pauseStart !== '' || pauseEnd !== '') {
+      if (typeof pauseStart !== 'string' || typeof pauseEnd !== 'string' ||
+          !clockPattern.test(pauseStart) || !clockPattern.test(pauseEnd) || pauseStart === pauseEnd) {
+        throw new Error('头程同步停跑时段无效');
+      }
+    }
     return settings;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
@@ -238,15 +255,16 @@ export function startFirstMileSync(session, dir, synchronize = syncFirstMile) {
     await rename(file+'.tmp',file);
   }
 
-  async function finish(run) {
-    let stopRequested = false;
+  async function finish(run, settings) {
+    let stopRequested = false, paused = false;
     const shouldStop = async () => {
       if (!stopRequested) stopRequested = await firstMileStopRequested(runs,run.id);
-      return stopRequested;
+      if (!stopRequested && run.trigger === 'automatic') paused ||= firstMilePaused(settings);
+      return stopRequested || paused;
     };
     try {
       await synchronize(session,run,shouldStop);
-      run.state = await shouldStop() ? 'stopped'
+      run.state = await shouldStop() ? (paused && !stopRequested ? 'paused' : 'stopped')
         : stopped || session.state !== 'verified' || session.packing || session.sync?.state === 'running'
           ? 'interrupted' : run.failed ? 'partial' : 'completed';
     } catch (error) {
@@ -290,13 +308,13 @@ export function startFirstMileSync(session, dir, synchronize = syncFirstMile) {
       if (stopped || !session.context || session.state !== 'verified' || session.packing || session.sync?.state === 'running') {
         return {error:'账户浏览器状态已变化，请稍后重试'};
       }
-      if (!manual && (!settings.enabled || lastRun && Date.now() - Date.parse(lastRun.finishedAt) < settings.intervalMinutes * 60000)) return {};
+      if (!manual && (!settings.enabled || firstMilePaused(settings) || lastRun && Date.now() - Date.parse(lastRun.finishedAt) < settings.intervalMinutes * 60000)) return {};
       const now = Date.now();
       const run = {id:String(now), startedAt:new Date(now).toISOString(), intervalMinutes:settings.intervalMinutes,
         trigger:manual?'manual':'automatic',state:'running',canStop:true,attempted:0,updated:0,failed:0,skippedSigned:0,items:[]};
       await save(run);
       started = true;
-      void finish(run).catch(logError).finally(() => {busy = false;});
+      void finish(run, settings).catch(logError).finally(() => {busy = false;});
       return {id:run.id,state:'running'};
     } finally {
       if (!started) busy = false;

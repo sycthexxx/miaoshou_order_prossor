@@ -7,16 +7,6 @@ export default {
   props:['api','account','orderDataRevision'],
   setup(props) {
     const factories=ref([]), loading=ref(false), error=ref(''), statusFilter=ref('all'), tracking=ref(null);
-    const offerBridgeReady=ref(false);
-    function readOfferBridge(){
-      const [major,minor,patch]=(document.documentElement.dataset.opProcurementBridgeReady||'').split('.').map(Number);
-      offerBridgeReady.value=major>0||minor>1||(minor===1&&patch>=19);
-    }
-    function offerHandoff(offerId,title){
-      if(!offerBridgeReady.value||!offerId)return undefined;
-      return JSON.stringify({version:1,account:props.account,offerId,
-        url:'https://detail.1688.com/offer/'+offerId+'.html',title,createdAt:Date.now(),variants:[]});
-    }
     const missingFactories=computed(()=>factories.value.filter(f=>f.missing).length);
     const missingGroups=computed(()=>factories.value.reduce((count,f)=>count+f.missing,0));
     const statusOptions=computed(()=>{
@@ -66,17 +56,10 @@ export default {
     }
     const syncTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
     const formatSyncTime=value=>syncTime.format(new Date(value));
-    onMounted(()=>{
-      readOfferBridge();
-      window.addEventListener('op-procurement-bridge-status',readOfferBridge);
-      void load();
-    });
+    onMounted(load);
     watch(()=>props.orderDataRevision,load);
-    onUnmounted(()=>{
-      controller?.abort();
-      window.removeEventListener('op-procurement-bridge-status',readOfferBridge);
-    });
-    return {visible,loading,error,statusFilter,statusOptions,missingFactories,missingGroups,tracking,load,updateTracking,formatSyncTime,offerHandoff};
+    onUnmounted(()=>controller?.abort());
+    return {visible,loading,error,statusFilter,statusOptions,missingFactories,missingGroups,tracking,load,updateTracking,formatSyncTime};
   },
   template:`<section class="shipped-summary">
     <div class="toolbar shipped-summary-toolbar">
@@ -97,17 +80,6 @@ export default {
     <section v-for="factory in visible" :key="factory.name" class="shipped-factory">
       <header><h2>{{factory.name}}</h2><span class="shipped-factory-count">{{factory.packageCount}} 个包裹</span><span>{{factory.groups.length}} 组</span>
         <strong v-if="factory.missing" class="missing-waybill">缺快递单号 {{factory.missing}} 组</strong>
-        <a v-if="factory.chatUrl||factory.offerId" class="shipped-supplier-chat"
-          :href="factory.chatUrl||'https://detail.1688.com/offer/'+factory.offerId+'.html'"
-          :data-op-procurement="factory.chatUrl?undefined:offerHandoff(factory.offerId,factory.name)"
-          :title="factory.chatUrl?'联系 1688 客服':'打开 1688 关联货源并查找客服'"
-          :aria-label="factory.name+(factory.chatUrl?' · 联系 1688 客服':' · 打开 1688 关联货源并查找客服')"
-          target="_blank" rel="noopener noreferrer">
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round">
-            <path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.6-3.1A7.5 7.5 0 1 1 20 11.5Z"/><path d="M9 11.5h7m-7 3h4"/>
-          </svg>
-          <span>{{factory.chatUrl?'1688 客服':'货源 · 查找客服'}}</span>
-        </a>
       </header>
       <details v-for="group in factory.groups" :key="group.key" class="shipped-group">
         <summary>
@@ -115,7 +87,6 @@ export default {
           <template v-if="group.numbers?.length">
             <a v-for="offer in group.offerIds" :key="offer" class="shipped-offer-link"
               :href="'https://detail.1688.com/offer/'+offer+'.html'" target="_blank" rel="noopener noreferrer"
-              :data-op-procurement="offerHandoff(offer,factory.name)"
               :aria-label="'打开 1688 商品货源 '+offer" @click.stop>货源{{group.offerIds.length>1?' '+offer:''}} ↗</a>
           </template>
           <template v-if="group.shipments.length">

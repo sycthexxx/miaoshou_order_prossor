@@ -585,21 +585,6 @@ select.task-status-select:open {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
   padding: 14px 16px; background: #eaf5f4; color: #315b62;
 }
-.shipped-supplier-chat {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-inline-start: auto;
-  padding: 5px 9px;
-  border: 1px solid #eddace;
-  border-radius: 7px;
-  background: #fff8f2;
-  color: #984817;
-  font-size: .85rem;
-  font-weight: 600;
-  text-decoration: none;
-}
-.shipped-supplier-chat:hover { background: #ffeddc; color: #74350e; }
 .shipped-factory h2 { margin: 0; font-size: 1.05rem; color: #213640; }
 .missing-waybill { color: #a72f41; background: #fbe9eb; border-radius: 6px; padding: 3px 8px; font-size: .9rem; }
 .shipped-group { border-top: 1px solid #e4edef; }
@@ -708,7 +693,8 @@ select.task-status-select:open {
 .account-more { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5edef; }
 .account-more > summary { cursor: pointer; color: #4d6571; width: fit-content; }
 .account-more .account-delete { color: #a73543; }
-.accounts-detail-list > details { padding: 14px; }
+.accounts-detail-list { grid-template-columns: minmax(0, 1fr); }
+.accounts-detail-list > details { min-width: 0; padding: 14px; }
 .accounts-detail-list > details > summary { cursor: pointer; font-weight: 600; }
 .account-plugin-form label:first-child { display: grid; gap: 5px; }
 .account-plugin-form .account-gifts { align-self: center; white-space: nowrap; }
@@ -724,7 +710,32 @@ select.task-status-select:open {
   white-space: nowrap;
   font-weight: 400;
 }
-.domestic-tracking-sync fieldset {
-  grid-template-columns: repeat(2, minmax(0, 8rem));
-  justify-content: start;
+.logistics-sync-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  justify-items: start;
 }
+.domestic-tracking-sync > .logistics-sync-settings {
+  grid-template-columns: minmax(0, 1fr);
+}
+.logistics-sync-settings fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  align-items: start;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  max-width: 28rem;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #d9e5e6;
+  border-radius: 8px;
+}
+.logistics-sync-settings legend { padding-inline: 4px; }
+.logistics-sync-settings label:not(.sync-enabled) { display: grid; gap: 5px; min-width: 0; }
+.logistics-sync-settings input:not([type="checkbox"]) { width: 100%; min-width: 0; }
+.logistics-sync-settings .sync-enabled { display: inline-flex; align-items: center; gap: 6px; }
+.logistics-sync-settings .sync-interval { width: min(100%, 12rem); }
+.sync-pause-fields small { grid-column: 1 / -1; color: #526b78; }
+.first-mile-settings .order-notification-table { max-width: 100%; }

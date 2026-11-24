@@ -2,6 +2,7 @@ import path from 'node:path';
 import {mkdir, readFile, writeFile, rename} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {nativeClient} from './native-request.mjs';
+import {translationPath} from './archive.mjs';
 
 const origin = 'https://erp.91miaoshou.com';
 const listPath = '/api/order/package/render_list/searchOrderPackageList';
@@ -10,6 +11,7 @@ const wsInfoPath = '/api/auth/shop/getWsInfo';
 const identityPath = '/api/auth/account/getAccountInfo';
 const text = value => typeof value === 'string' || Number.isSafeInteger(value) ? String(value).trim() : '';
 const eventKey = tip => JSON.stringify([tip.messageId, tip.orderNumber, tip.kind]);
+const pageSize = 50;
 
 // Keep platform order numbers intact even if an upstream response uses a JSON number.
 function parse(text) {
@@ -57,7 +59,6 @@ export function eventSearch(request) {
 export async function lookupOrderPackages(page, orderNumber, resolveClient = nativeClient) {
   const client = await resolveClient(page);
   const byId = new Map();
-  const pageSize = 50;
   let expected;
   for (let n = 1; n <= 100; n++) {
     const data = {source:'orderHistory', appPackageTab:'all', platformOrderSnsRp:'eq', platformOrderSns:orderNumber, page:n, pageSize};
@@ -89,6 +90,35 @@ export async function lookupOrderPackages(page, orderNumber, resolveClient = nat
     if (byId.size > total) break;
   }
   throw new Error('订单号查询分页不完整');
+}
+
+export async function requestOrderTranslations(page, client, packageIds) {
+  const translations = [];
+  for (let offset = 0; offset < packageIds.length; offset += pageSize) {
+    const ids = new Set(packageIds.slice(offset, offset + pageSize));
+    // The shared response listener archives translations for the existing importer.
+    const [response] = await Promise.all([
+      page.waitForResponse(response => {
+        if (response.url() !== origin + translationPath) return false;
+        const request = response.request();
+        if (request.method() !== 'POST') return false;
+        const requested = [...new URLSearchParams(request.postData())]
+          .filter(([key]) => /^opOrderPackageIds\[\d*\]$/.test(key)).map(([, id]) => id);
+        return requested.length === ids.size && requested.every(id => ids.has(id)) &&
+          new Set(requested).size === ids.size;
+      }, {timeout:15000}),
+      page.evaluate(async ({client, ids, url}) => {
+        const mod = await import(client.url);
+        await mod[client.name]({url, method:'POST', data:{opOrderPackageIds:ids}, timeout:12000, __tips:false});
+      }, {client, ids:[...ids], url:translationPath.slice(4)})
+    ]);
+    const result = parse(await response.text());
+    if (!response.ok() || result?.result !== 'success' || !Array.isArray(result.packageList)) {
+      throw new Error('妙手未返回有效的中文规格结果');
+    }
+    translations.push(...result.packageList.filter(p => ids.has(text(p?.opOrderPackageId))));
+  }
+  return translations;
 }
 
 async function atomicJSON(file, obj) {
@@ -166,7 +196,14 @@ export async function attachOrderEvents(root, id, session) {
           clients.set(page,client);
         }
         const packages = await lookupOrderPackages(page,tip.orderNumber,() => client);
-        const record = {version:1, accountId:id, messageId:tip.messageId, orderNumber:tip.orderNumber, kind:tip.kind, capturedAt, packages};
+        let translations;
+        try {
+          translations = await requestOrderTranslations(page, client, packages.map(p => text(p.opOrderPackageId)));
+        } catch {
+          // Order status changes still need to be imported if translation is unavailable.
+          console.warn('[订单消息] 中文规格采集失败，常规同步可补采', tip.messageId);
+        }
+        const record = {version:1, accountId:id, messageId:tip.messageId, orderNumber:tip.orderNumber, kind:tip.kind, capturedAt, packages, translations};
         await atomicJSON(path.join(inbox, capturedAt.replaceAll(':','-')+'-'+randomUUID()+'.json'), record);
         lastQueuedAt = new Date().toISOString();
         pending.delete(k);

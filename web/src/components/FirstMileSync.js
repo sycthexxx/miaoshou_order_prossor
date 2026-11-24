@@ -1,8 +1,9 @@
+import SyncPauseFields from './SyncPauseFields.js';
 import DomesticTrackingSync from './DomesticTrackingSync.js';
 import DomesticTrackingRules from './DomesticTrackingRules.js';
 
 export default {
-  components:{DomesticTrackingRules,DomesticTrackingSync},
+  components:{DomesticTrackingRules,DomesticTrackingSync,SyncPauseFields},
   props:['api','account'],
   data(){
     return {settings:null,runs:[],next:'',loaded:false,loading:false,saving:false,notice:'',error:'',
@@ -16,7 +17,7 @@ export default {
   methods:{
     time(value){return value ? new Date(value).toLocaleString() : '—';},
     runState(state){
-      return {running:'同步中',stopping:'正在停止',stopped:'已停止',completed:'已完成',
+      return {running:'同步中',stopping:'正在停止',stopped:'已停止',paused:'进入停跑时段',completed:'已完成',
         partial:'部分失败',failed:'失败',interrupted:'已中断'}[state] || state;
     },
     itemState(state){return {updated:'已回写',failed:'失败',skipped:'未刷新'}[state] || state;},
@@ -94,13 +95,14 @@ export default {
       catch(e){this.detailErrors[id]=e.message;}
     }
   },
-  template:`<details class="panel" @toggle="open">
+  template:`<details class="panel first-mile-settings" @toggle="open">
     <summary>{{account.name}}</summary>
     <p class="scope-note">同步范围为妙手「待处理 → 已出货」里的未签收 1688 采购单。</p>
-    <form v-if="settings" @submit.prevent="save">
-      <label><input v-model="settings.enabled" type="checkbox"> 启用自动同步</label>
-      <label>间隔（分钟） <input v-model.number="settings.intervalMinutes" type="number"
-        min="1" max="1440" step="1" required></label>
+    <form v-if="settings" class="logistics-sync-settings" @submit.prevent="save">
+      <label class="sync-enabled"><input v-model="settings.enabled" :disabled="saving" type="checkbox"> 启用自动同步</label>
+      <label class="sync-interval">间隔（分钟） <input v-model.number="settings.intervalMinutes" type="number"
+        min="1" max="1440" step="1" required :disabled="saving"></label>
+      <SyncPauseFields v-model:start="settings.pauseStart" v-model:end="settings.pauseEnd" :disabled="saving"/>
       <button :disabled="saving">保存设置</button>
     </form>
     <DomesticTrackingSync :api="api" :account="account"/>

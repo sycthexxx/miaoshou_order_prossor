@@ -76,20 +76,7 @@ func importArchive(db *sql.DB, account, file string, archive orders.Archive) err
 		case orders.Outbound:
 			err = saveOutbound(tx, account, at, file, p)
 		case orders.Translations:
-			for _, item := range objects(p["items"]) {
-				iid := text(item["opOrderItemId"])
-				if iid == "" {
-					return fmt.Errorf("missing item id")
-				}
-				raw, e := json.Marshal(item)
-				if e != nil {
-					return e
-				}
-				_, err = tx.Exec(`INSERT INTO translations(account_id,package_id,item_id,payload,captured_at) VALUES(?,?,?,?,?) ON CONFLICT(account_id,package_id,item_id) DO UPDATE SET payload=excluded.payload,captured_at=excluded.captured_at WHERE excluded.captured_at>=translations.captured_at`, account, id, iid, string(raw), at)
-				if err != nil {
-					return err
-				}
-			}
+			err = saveOrderTranslations(tx, account, id, at, objects(p["items"]))
 		default:
 			return fmt.Errorf("unsupported record kind: %s", archive.Kind)
 		}
@@ -107,6 +94,24 @@ func importArchive(db *sql.DB, account, file string, archive orders.Archive) err
 		return err
 	}
 	return tx.Commit()
+}
+
+func saveOrderTranslations(tx *sql.Tx, account, packageID, at string, items []object) error {
+	for _, item := range items {
+		id := text(item["opOrderItemId"])
+		if id == "" {
+			return fmt.Errorf("missing item id")
+		}
+		raw, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO translations(account_id,package_id,item_id,payload,captured_at) VALUES(?,?,?,?,?) ON CONFLICT(account_id,package_id,item_id) DO UPDATE SET payload=excluded.payload,captured_at=excluded.captured_at WHERE excluded.captured_at>=translations.captured_at`, account, packageID, id, string(raw), at)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func replayScopes(db *sql.DB, dir string, decoder orders.ArchiveDecoder) error {
 	accounts, err := Accounts(db)

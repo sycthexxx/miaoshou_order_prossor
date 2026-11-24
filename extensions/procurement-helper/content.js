@@ -1,6 +1,6 @@
 (async()=>{
  if(globalThis.__opProcurementPanel)return;globalThis.__opProcurementPanel=true;
- const {offerId,comparison,reconcile,quantityTracker}=OPProcurement,{scan,path,value,inspect,activeLabels,pageOptions,operatedSpec}=OPProcurementDOM;
+ const {offerId,comparison,reconcile,quantityTracker,normalize}=OPProcurement,{scan,activeLabels,pageOptions,skuOptionAt,skuImageSources,operatedSpec,fillSkuQuantity}=OPProcurementDOM;
  const currentOffer=offerId(location.href);if(!currentOffer)return;
  const answer=await chrome.runtime.sendMessage({type:'GET_PROCUREMENT'}).catch(()=>({ok:false,error:'插件已更新或连接失效，请刷新工作台并重新打开货源'})),task=answer?.task;
  const host=document.createElement('div');host.id='op-procurement-helper';
@@ -8,10 +8,19 @@
  const shadow=host.attachShadow({mode:'closed'});
  const style=document.createElement('style');style.textContent=`
  :host{all:initial;font:14px/1.5 system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#263d48}*{box-sizing:border-box}button,input{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid #00a7a3;outline-offset:2px}.bubble{border:0;color:#fff;background:#009f9b;box-shadow:0 5px 20px #003f3f35;border-radius:28px;padding:13px 18px;font-weight:650;touch-action:none;cursor:grab}.panel{width:min(380px,calc(100vw - 16px));background:#fff;border:1px solid #dce5e9;border-radius:16px;box-shadow:0 12px 50px #122c4930;overflow:hidden;margin-top:8px}.head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:#f4faf9;cursor:grab;touch-action:none;font-weight:700}.plain{background:none;border:0;color:#62737e;padding:3px 6px}.body{max-height:min(560px,65vh);overflow:auto;padding:14px 16px}.title{font-weight:650;margin:0 0 8px;overflow-wrap:anywhere}.meta,.note{font-size:12px;color:#788791;margin:8px 0;line-height:1.6}.notice{color:#9b5c16;background:#fff7e8;padding:9px 10px;border-radius:8px;font-size:12px}.row{border:1px solid #e3e9ed;border-radius:10px;padding:11px 12px;margin:9px 0;background:white}@keyframes sku-pulse{0%,100%{box-shadow:0 0 0 0 #00aaa000}35%{box-shadow:0 0 0 4px #00aaa078}}.row.flashing{animation:sku-pulse .65s ease-in-out 3}.row.match{background:#edfaf1;border-color:#a8dbb8}.row.over{background:#fff4ec;border-color:#f2c29d}.spec{font-weight:650;word-break:break-word}.sku-titles{flex:1;min-width:0;overflow-wrap:anywhere}.original-spec{font-size:12px;color:#526d8a;line-height:1.5;margin-bottom:4px;overflow-wrap:anywhere}.sku-titles .spec{color:#263d48;overflow-wrap:anywhere}.sku-heading{display:flex;align-items:center;gap:12px}.sku-image{width:72px;height:88px;flex-shrink:0;object-fit:contain;background:#f5f7f8;border-radius:8px;cursor:zoom-in}.sku-empty{width:72px;flex-shrink:0;color:#8b969d;font-size:12px}.image-view{position:fixed;inset:0;background:#122536bb;display:grid;place-items:center;z-index:2;cursor:zoom-out}.image-view img{max-width:85vw;max-height:85vh;object-fit:contain;background:white;border-radius:10px}.numbers{display:flex;justify-content:space-between;margin:7px 0}.status{font-size:12px;color:#75838d}.match .status{color:#218648}.over .status{color:#b25d18}.tools{display:flex;gap:8px;align-items:center;margin-top:8px}.tools button,.footer button{border:1px solid #dbe4e9;background:white;color:#3f636c;border-radius:6px;padding:4px 8px;font-size:12px}.mapping{margin-top:8px;padding:8px;background:#f6f9fa;border-radius:8px}.mapping select{width:100%;margin:5px 0;padding:7px;border:1px solid #dbe4e9;border-radius:6px;background:white;font:inherit}.mapping button{border:1px solid #dbe4e9;background:white;border-radius:6px;padding:5px 8px;margin:4px 5px 4px 0;cursor:pointer}.color-preview{width:42px;height:50px;object-fit:contain;vertical-align:middle}.alias{width:100%;border:1px solid #dbe4e9;border-radius:6px;padding:6px;margin-top:6px}.footer{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid #edf1f3;font-size:12px}.footer span{flex:1 1 180px;color:#647781}[hidden]{display:none!important}
+ .procurement-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ .procurement-actions button{width:100%;min-width:0;margin:0;font-size:12px;line-height:1.3}
+ .procurement-feedback .note{margin:5px 0 0;line-height:1.4;overflow-wrap:anywhere}
+ .procurement-feedback .note:empty,.notice:empty{display:none}
+ .sku-thumb{border:0;padding:0;background:transparent;line-height:0;flex:none}
+ .sku-empty{text-align:center;line-height:1.4}
+ .row .tools{flex-wrap:wrap}
+ .footer .fill-summary{width:100%;margin:0}
+ .row[data-mapping]{border-color:#009f9b}
  `;shadow.append(style);
  const make=(tag,cls,text)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)el.textContent=text;return el};
  const bubble=make('button','bubble','采购清单'),panel=make('section','panel');bubble.title='拖动移动，点击展开采购清单';bubble.setAttribute('aria-expanded','false');panel.hidden=true;
- const head=make('div','head','待采购商品 · 0.1.22'),close=make('button','plain','收起');head.append(close);
+ const head=make('div','head',`待采购商品 · ${chrome.runtime.getManifest().version}`),close=make('button','plain','收起');head.append(close);
  const body=make('div','body'),footer=make('div','footer'),summary=make('span','','等待核对'),rescan=make('button','','重新核对'),resetAll=make('button','','清除核对');footer.append(summary,rescan,resetAll);panel.append(head,body,footer);shadow.append(bubble,panel);
  let dragged=false,expanded=false;
  function clamp(){const r=host.getBoundingClientRect();host.style.left=Math.max(8,Math.min(r.left,innerWidth-r.width-8))+'px';host.style.top=Math.max(8,Math.min(r.top,innerHeight-r.height-8))+'px';host.style.right='auto'}
@@ -24,7 +33,7 @@
  })}drag(bubble);drag(head);window.addEventListener('resize',clamp);
  const bindingKey='bindings:'+currentOffer;
  const saved=await chrome.storage.local.get(['position',bindingKey]);
- const legacyBindings=saved[bindingKey],selectors={};let mappingState=OPMappings.empty(),bindings={};
+ const legacyBindings=saved[bindingKey];let mappingState=OPMappings.empty(),bindings={};
  if(saved.position){host.style.left=saved.position.left+'px';host.style.top=saved.position.top+'px';host.style.right='auto';clamp()}
  const connectionTools=make('div','tools'),retryLookup=make('button','','连接工作台并查询'),changeContext=make('a','','账户管理');
  if(answer?.connectURL){changeContext.href=answer.connectURL+'/#/accounts';changeContext.target='_blank';changeContext.rel='noopener noreferrer';connectionTools.append(changeContext)}
@@ -35,41 +44,18 @@
  const requiredQuantity=task.variants.reduce((sum,v)=>sum+v.quantity,0);
  if(task.direct)body.append(make('p','meta',`直接查询 · ${answer.connectURL} · ${task.gifts?'包含':'不含'}赠品`));
  body.append(make('p','title',task.title),make('p','meta',`货源 ${task.offerId} · 账户 #${task.account} · ${new Date(task.createdAt).toLocaleString()}`));
- if(!task.variants.length){
-  bubble.textContent='货源信息';
-  head.firstChild.textContent='货源信息 · 0.1.22';
-  footer.hidden=true;
- }
- const supplierBox=make('div','mapping'),supplierTitle=make('strong','','厂家 / 店铺'),supplierInput=make('input','alias'),supplierStatus=make('p','note','正在读取厂家和客服链接…'),readSupplier=make('button','','重新读取'),saveSupplier=make('button','','回传厂家');
+ const supplierBox=make('div','mapping'),supplierTitle=make('strong','','厂家 / 店铺'),supplierInput=make('input','alias'),supplierStatus=make('p','note','正在读取厂家名称…'),readSupplier=make('button','','重新读取'),saveSupplier=make('button','','回传厂家');
  supplierInput.placeholder='未识别时可手动填写厂家名称';supplierInput.setAttribute('aria-label','厂家或店铺名称');supplierInput.maxLength=120;
- const chatInput=make('input','alias');
- chatInput.type='url';chatInput.maxLength=2048;chatInput.placeholder='粘贴 1688 客服聊天页地址';chatInput.setAttribute('aria-label','1688 客服聊天页地址');
- chatInput.hidden=true;
- supplierBox.append(supplierTitle,supplierInput,chatInput,readSupplier,saveSupplier,supplierStatus);body.append(supplierBox);
+ supplierBox.append(supplierTitle,supplierInput,readSupplier,saveSupplier,supplierStatus);body.append(supplierBox);
  let supplierDone=false,supplierBusy=false,supplierEdited=false,supplierCandidate='',supplierStable=0,supplierAttempts=0;
- async function reportSupplier(name,reading=OPSupplier.supplierReading(document,task.offerId),tryChat=false){
+ async function reportSupplier(name){
   if(supplierBusy||offerId(location.href)!==task.offerId)return;
   const cleaned=OPSupplier.cleanName(name);if(!cleaned){supplierStatus.textContent='请输入有效的厂家名称';return}
-  const pasted=chatInput.value.trim();
-  let chatUrl=pasted?OPSupplier.chatURL(pasted):reading.automaticName===cleaned?reading.chatUrl:'';
-  if(pasted&&!chatUrl){supplierStatus.textContent='请粘贴含卖家账号的 1688 聊天页地址。';return}
   supplierBusy=true;saveSupplier.disabled=true;supplierStatus.textContent=`正在回传「${cleaned}」…`;
   try{
-   if(!chatUrl&&tryChat&&reading.automaticName===cleaned&&reading.chatButton?.isConnected){
-    supplierStatus.textContent='正在打开 1688 客服并读取聊天地址…';
-    // Register the source tab before clicking because 1688 can open the popup synchronously.
-    const ready=await chrome.runtime.sendMessage({type:'PREPARE_CHAT_CAPTURE'}).catch(()=>null);
-    if(ready?.ok&&offerId(location.href)===task.offerId&&reading.chatButton.isConnected){
-     reading.chatButton.click();
-     const captured=await chrome.runtime.sendMessage({type:'WAIT_CHAT_CAPTURE'}).catch(()=>null);
-     chatUrl=captured?.chatUrl||'';
-    }
-   }
-   const reply=await chrome.runtime.sendMessage({type:'REPORT_SUPPLIER',name:cleaned,...(chatUrl?{chatUrl}:{})});
+   const reply=await chrome.runtime.sendMessage({type:'REPORT_SUPPLIER',name:cleaned});
    if(!reply?.ok)throw Error(reply?.error||'厂家回传失败');
-   const result=reply.result;
-   supplierStatus.textContent=OPSupplier.supplierResultText(result)+(chatUrl?' 客服链接已保存。':' 如商品页「客服」打开了独立聊天页，可复制聊天页地址，粘贴后点击「回传厂家」。');
-   chatInput.hidden=!!chatUrl;
+   supplierStatus.textContent=OPSupplier.supplierResultText(reply.result);
    supplierDone=true;
   }catch(e){supplierStatus.textContent=e.message+'；可确认后点击“回传厂家”重试。';supplierEdited=true}
   finally{supplierBusy=false;saveSupplier.disabled=false}
@@ -79,17 +65,12 @@
   const reading=OPSupplier.supplierReading(document,task.offerId),names=reading.automaticName?[reading.automaticName]:reading.names;
   if(names.length!==1){supplierStable=0;supplierCandidate='';if(!supplierEdited)supplierStatus.textContent=names.length?'页面有多个厂家候选，请核对后手动填写回传。':'暂未识别到明确厂家名称，可手动填写，或等待页面加载后重新读取。';return}
   const name=names[0];if(!supplierEdited)supplierInput.value=name;
-  const candidate=JSON.stringify([name,reading.chatUrl]);
-  if(candidate===supplierCandidate)supplierStable++;else{supplierCandidate=candidate;supplierStable=1}
-  if(auto&&!supplierEdited&&reading.automaticName===name){
-   if(reading.chatUrl||reading.chatButton||supplierStable>=3||supplierAttempts>=20)void reportSupplier(name,reading,true);
-   else supplierStatus.textContent='已识别厂家，正在读取客服链接…';
-  }
+  if(name===supplierCandidate)supplierStable++;else{supplierCandidate=name;supplierStable=1}
+  if(auto&&!supplierEdited&&reading.automaticName===name&&supplierStable>=2)void reportSupplier(name);
   else if(auto&&!supplierEdited&&!reading.automaticName)supplierStatus.textContent='读到页面候选名称，但无法确认属于当前商品，请核对后点击“回传厂家”。';
   else if(!auto){supplierInput.value=name;supplierStatus.textContent='已读取厂家信息，点击“回传厂家”保存。'}
  }
  supplierInput.addEventListener('input',()=>{supplierEdited=true});
- chatInput.addEventListener('input',()=>{supplierEdited=true});
  readSupplier.onclick=()=>{supplierEdited=true;readSupplierPage(false)};
  saveSupplier.onclick=()=>{supplierEdited=true;void reportSupplier(supplierInput.value)};
  readSupplierPage(true);
@@ -98,50 +79,68 @@
   if(!document.hidden){supplierAttempts++;readSupplierPage(true)}
  },2000);
  window.addEventListener('pagehide',()=>clearInterval(supplierTimer),{once:true});
- if(!task.variants.length){toggle(true);return}
- body.append(make('p','note','绿色 = 数量核对一致，不代表已下单。切换颜色保留已核对结果，切回自动更新。若在其他位置清空选择，请点“清除核对”。SKU图来自本地订单，点击可放大。'));
  if(Date.now()-(typeof task.createdAt==='number'?task.createdAt:Date.parse(task.createdAt))>86400000)body.append(make('p','notice','这是超过一天的采购快照，请刷新采购汇总并重新打开货源。'));
- const notice=make('p','notice','无法识别时，先展开商品规格，并选中颜色；可以填写对应的 1688 规格，再指定数量框。');body.append(notice);
+ const notice=make('p','notice');notice.setAttribute('role','status');body.append(notice);
  let knownSourceStatus=task.sourceStatus;
  const savedSourceText=()=>OPSourceStatus.resultText({sourceStatus:knownSourceStatus});
- const sourceStatusBox=make('div','mapping'),sourceStatusText=make('p','note',savedSourceText()+' 正在检查当前货源。'),checkSourceButton=make('button','','重新检查货源');
- sourceStatusBox.append(make('strong','','货源状态'),sourceStatusText,checkSourceButton);body.append(sourceStatusBox);
+ const controlsBox=make('div','mapping'),controls=make('div','procurement-actions'),feedback=make('div','procurement-feedback');
+ const checkSourceButton=make('button','','检查货源'),sourceStatusText=make('p','note');
+ sourceStatusText.setAttribute('role','status');
+ function showSourceStatus(text,detail=text){
+  sourceStatusText.textContent=text;sourceStatusText.title=detail;
+ }
+ function sourceLabel(){
+  return {valid:'货源有效',invalid:'货源无效',unknown:'货源未确认'}[knownSourceStatus?.state]||'货源未确认';
+ }
+ showSourceStatus(sourceLabel(),savedSourceText());
+ controls.append(checkSourceButton);feedback.append(sourceStatusText);
+ controlsBox.append(controls,feedback);body.append(controlsBox);
  let sourceStatusBusy=false,sourceCandidate='',sourceStable=0,sourceAttempts=0,sourceReported='';
  async function checkSource(){
   if(sourceStatusBusy||offerId(location.href)!==task.offerId)return;
   const reading=OPSourceStatus.inspect(document,task.offerId);
-  if(!reading){sourceCandidate='';sourceStable=0;sourceStatusText.textContent=savedSourceText()+' 当前页面未识别到可靠新状态，保持不变。';return}
+  if(!reading){sourceCandidate='';sourceStable=0;showSourceStatus(sourceLabel(),savedSourceText());return}
   const key=JSON.stringify(reading);sourceStable=key===sourceCandidate?sourceStable+1:1;sourceCandidate=key;
   if(key===sourceReported)return;
-  if(sourceStable<2){sourceStatusText.textContent='已识别：'+reading.reason+'；正在再次确认后回传。';return}
-  sourceStatusBusy=true;checkSourceButton.disabled=true;sourceStatusText.textContent='已确认：'+reading.reason+'；正在回传后台…';
-  try{const r=await chrome.runtime.sendMessage({type:'REPORT_SOURCE_STATUS',...reading});if(!r?.ok)throw Error(r?.error||'货源状态保存失败');sourceReported=key;knownSourceStatus=r.result.sourceStatus;sourceStatusText.textContent='回传成功：'+OPSourceStatus.resultText(r.result)}
-  catch(e){sourceStatusText.textContent=savedSourceText()+' 回传失败：'+e.message+'；可点击重新检查货源重试。'}
+  if(sourceStable<2){showSourceStatus('正在确认货源…',reading.reason);return}
+  sourceStatusBusy=true;checkSourceButton.disabled=true;showSourceStatus('正在回传货源状态…',reading.reason);
+  try{const r=await chrome.runtime.sendMessage({type:'REPORT_SOURCE_STATUS',...reading});if(!r?.ok)throw Error(r?.error||'货源状态保存失败');sourceReported=key;knownSourceStatus=r.result.sourceStatus;showSourceStatus(r.result.cacheRefreshed===false?'货源已保存，汇总刷新失败':sourceLabel(),OPSourceStatus.resultText(r.result))}
+  catch(e){showSourceStatus('货源回传失败：'+e.message)}
   finally{sourceStatusBusy=false;checkSourceButton.disabled=false}
  }
  checkSourceButton.onclick=()=>{sourceReported='';void checkSource();setTimeout(()=>void checkSource(),1500)};
  void checkSource();const sourceStatusTimer=setInterval(()=>{if(++sourceAttempts>20||offerId(location.href)!==task.offerId){clearInterval(sourceStatusTimer);return}void checkSource()},1500);
- const rows=new Map(),ledger=new Map(),mappingDrafts=new Set();let picking=null;
- const mappingBox=make('div','mapping'),mappingStatus=make('p','note','正在从工作台读取采购专用映射…'),mappingReload=make('button','','读取服务器映射'),mappingRetry=make('button','','重试保存'),importLegacy=make('button','','导入本机旧映射');
- mappingBox.append(make('strong','','采购专用映射'),mappingStatus,mappingReload,mappingRetry,importLegacy);body.append(mappingBox);
- let mappingRevision=null,mappingReady=false,mappingLoading=false,mappingSaving=false,mappingDirty=false,mappingConflict=false;
- bindings=OPMappings.effective(mappingState,task.variants,selectors);
+ const rows=new Map(),ledger=new Map(),mappingDrafts=new Set(),colorImages=new Map(),galleryImages=new Map();
+ const fillAll=make('button','','一键填入全部'),fillSummary=make('p','note fill-summary');
+ fillSummary.hidden=true;fillSummary.setAttribute('role','status');footer.append(fillAll,fillSummary);
+ let picking=null,imagesDirty=true,galleryPick=null;
+ const mappingStatus=make('p','note'),mappingReload=make('button','','读取映射'),mappingRetry=make('button','','重试保存'),importLegacy=make('button','','导入旧映射');
+ mappingStatus.setAttribute('role','status');
+ controls.append(mappingReload,mappingRetry,importLegacy);feedback.append(mappingStatus);
+ let mappingRevision=null,mappingReady=false,mappingLoading=false,mappingSaving=false,mappingDirty=false,mappingConflict=false,fillingQuantity=false;
+ bindings=OPMappings.effective(mappingState,task.variants);
+ const hasMapping=spec=>!!(mappingState.skus[spec]||mappingState.colors[OPMappings.colorKey(spec)]);
  function mappingControls(){
-  const disabled=!mappingReady||mappingLoading||mappingSaving||mappingConflict;
-  for(const item of rows.values())for(const control of item.mappingControls)control.disabled=disabled;
-  mappingReload.disabled=mappingLoading||mappingSaving;
-  mappingReload.textContent=mappingDirty||mappingDrafts.size?'读取服务器（放弃未保存修改）':'读取服务器映射';
+  const disabled=!mappingReady||mappingLoading||mappingSaving||mappingConflict||fillingQuantity;
+  for(const [spec,item] of rows){
+   for(const control of item.mappingControls)control.disabled=disabled;
+   item.fillQuantity.hidden=!mappingReady||!hasMapping(spec);
+   item.fillQuantity.disabled=disabled||mappingDirty||mappingDrafts.has(spec);
+  }
+  mappingReload.disabled=mappingLoading||mappingSaving||fillingQuantity;
+  fillAll.disabled=disabled||mappingDirty||!!mappingDrafts.size||!task.variants.some(v=>hasMapping(v.spec));
+  mappingReload.textContent=mappingDirty||mappingDrafts.size?'重读（丢弃修改）':'读取映射';
   mappingRetry.hidden=!mappingDirty;mappingRetry.disabled=disabled;
   importLegacy.hidden=!mappingReady||mappingRevision!==0||!legacyBindings||!Object.keys(legacyBindings).length;importLegacy.disabled=disabled;
  }
  function refreshBindings(change,discardDrafts=false){
   if(discardDrafts)mappingDrafts.clear();
-  const before=bindings,next=OPMappings.effective(mappingState,task.variants,selectors);
+  const before=bindings;bindings=OPMappings.effective(mappingState,task.variants);
   for(const v of task.variants){
    const scoped=change&&(change.scope==='sku'?change.spec===v.spec:change.color===OPMappings.colorKey(v.spec)&&(!mappingState.skus[v.spec]?.exception||change.reset));
-   if(scoped||!OPMappings.equivalent(before[v.spec]?.alias||v.spec,next[v.spec].alias)){delete selectors[v.spec];ledger.delete(v.spec);mappingDrafts.delete(v.spec)}
+   if(scoped||!OPMappings.equivalent(before[v.spec]?.alias||v.spec,bindings[v.spec].alias)){ledger.delete(v.spec);mappingDrafts.delete(v.spec)}
   }
-  bindings=OPMappings.effective(mappingState,task.variants,selectors);
+  imagesDirty=true;
   for(const item of rows.values())item.refreshMapping();
   last='';update();mappingControls();
  }
@@ -151,22 +150,22 @@
  }
  async function loadMappings(){
   if(mappingLoading||mappingSaving)return;
-  mappingLoading=true;mappingStatus.textContent='正在从工作台读取采购专用映射…';mappingControls();
+  mappingLoading=true;mappingStatus.textContent='正在读取映射…';mappingControls();
   try{
    const response=await chrome.runtime.sendMessage({type:'GET_PROCUREMENT_MAPPING'});if(!response?.ok)throw Error(response?.error||'读取采购映射失败');
    const result=readMappingResult(response.result);mappingState=OPMappings.migrate(result.mapping);mappingRevision=result.revision;mappingReady=true;mappingDirty=false;mappingConflict=false;
-   refreshBindings(null,true);mappingStatus.textContent=mappingRevision?`已读取服务器采购映射 · 版本 ${mappingRevision}`:'服务器暂无采购映射；改一次颜色会应用同色所有尺码并保存。';
+   refreshBindings(null,true);mappingStatus.textContent=mappingRevision?`已读取映射 · v${mappingRevision}`:'暂无映射';
   }catch(e){mappingReady=false;mappingStatus.textContent=e.message+'。未读取成功前不能保存，避免覆盖服务器配置。'}
   finally{mappingLoading=false;mappingControls()}
  }
  async function saveMappings(){
   if(!mappingReady||mappingLoading||mappingSaving||mappingConflict||!mappingDirty)return;
-  mappingSaving=true;mappingStatus.textContent='正在保存采购专用映射…';mappingControls();
+  mappingSaving=true;mappingStatus.textContent='正在保存映射…';mappingControls();
   try{
    const response=await chrome.runtime.sendMessage({type:'PUT_PROCUREMENT_MAPPING',revision:mappingRevision,mapping:OPMappings.migrate(mappingState)});
    if(!response?.ok){if(response?.status===409){mappingConflict=true;throw Error('其他电脑已修改此货源映射，请读取服务器最新版本后重新修改')};throw Error(response?.error||'保存采购映射失败')}
    const result=readMappingResult(response.result);mappingState=OPMappings.migrate(result.mapping);mappingRevision=result.revision;mappingDirty=false;
-   refreshBindings();mappingStatus.textContent=`采购映射已保存到服务器 · 版本 ${mappingRevision}，不会被商品同步覆盖。`;
+   refreshBindings();mappingStatus.textContent=`映射已保存 · v${mappingRevision}`;
   }catch(e){mappingStatus.textContent=e.message+'。未保存的修改仅在本页生效。'}
   finally{mappingSaving=false;mappingControls()}
  }
@@ -176,53 +175,164 @@
  }
  mappingReload.onclick=()=>{void loadMappings()};mappingRetry.onclick=()=>{void saveMappings()};
  importLegacy.onclick=()=>{if(mappingRevision!==0)return;changeMappings(()=>{mappingState=OPMappings.migrate(legacyBindings);return null})};
- window.addEventListener('focus',()=>{if(mappingReady&&!mappingDirty&&!mappingDrafts.size&&!mappingLoading&&!mappingSaving)void loadMappings()});
+ window.addEventListener('focus',()=>{if(mappingReady&&!picking&&!mappingDirty&&!mappingDrafts.size&&!mappingLoading&&!mappingSaving&&!fillingQuantity)void loadMappings()});
+ function stopPicking(message=''){
+  if(picking)delete rows.get(picking.spec).row.dataset.mapping;
+  picking=null;notice.textContent=message;
+ }
+ function thumbnail(label,emptyText){
+  const box=make('div','sku-empty'),button=make('button','sku-thumb'),img=make('img','sku-image'),empty=make('span','',emptyText);
+  button.type='button';button.setAttribute('aria-label','放大'+label);img.alt=label;img.referrerPolicy='no-referrer';img.loading='lazy';
+  button.append(img);box.append(button,empty);button.hidden=true;
+  button.onclick=()=>{const overlay=make('div','image-view'),large=make('img');large.referrerPolicy='no-referrer';large.src=img.src;large.alt=img.alt;overlay.append(large);overlay.onclick=()=>overlay.remove();shadow.append(overlay)};
+  let current='',sources=[],index=0;
+  function show(){button.hidden=!sources[index];empty.hidden=!button.hidden;if(sources[index])img.src=sources[index]}
+  img.onerror=()=>{index++;show()};
+  return {box,set(images=[],placeholder=emptyText){
+   empty.textContent=placeholder;
+   const key=images.join('\n');if(key===current)return;
+   current=key;sources=images;index=0;show();
+  }};
+ }
+ async function fillQuantities(variants,report){
+  if(fillingQuantity||offerId(location.href)!==currentOffer)return;
+  const requested=bindings;
+  const isCurrent=()=>offerId(location.href)===currentOffer&&bindings===requested;
+  let filled=0,failed=0;
+  fillingQuantity=true;mappingControls();
+  try{
+   for(const v of variants){
+    if(!isCurrent())break;
+    const status=rows.get(v.spec).fillStatus;
+    status.textContent='';
+    report?.(`正在填入 ${filled+failed+1}/${variants.length}`);
+    try{
+     await fillSkuQuantity(document,task.variants,requested,v.spec,v.quantity,isCurrent);
+     await new Promise(resolve=>setTimeout(resolve,150));
+     if(!isCurrent())break;
+     if(scan(document,task.variants,requested).get(v.spec)!==v.quantity){
+      throw Error('1688 未保留该数量，请核对库存或手动调整。');
+     }
+     filled++;
+    }catch(error){
+     status.textContent=error.message;failed++;
+    }
+    // Save the reading for this color before moving to another color.
+    update();
+   }
+  }finally{
+   fillingQuantity=false;mappingControls();
+   report?.(`已填入 ${filled} 个规格 · ${failed} 个未成功 · ${task.variants.length-variants.length} 个未映射`+
+    (filled+failed<variants.length?` · ${variants.length-filled-failed} 个未处理`:''));
+  }
+ }
+ fillAll.onclick=()=>{
+  if(fillAll.disabled)return;
+  const colorOf=({spec})=>tokensFor(spec)[0]||'';
+  const variants=task.variants.filter(v=>hasMapping(v.spec)).sort((a,b)=>colorOf(a).localeCompare(colorOf(b)));
+  fillSummary.hidden=false;
+  void fillQuantities(variants,message=>{fillSummary.textContent=message});
+ };
+ const tokensFor=spec=>OPProcurement.tokens(bindings[spec]?.parts||bindings[spec]?.alias||spec);
  for(const v of task.variants){
   const row=make('div','row'),spec=make('div','spec',OPMappings.aliasFor(mappingState,v.spec)),numbers=make('div','numbers'),required=make('span','',`需 ${v.quantity} 件`),selected=make('b','','已选 —'),status=make('div','status','待核对');numbers.append(required,selected);
-  const tools=make('div','tools'),pick=make('button','','指定数量框'),edit=make('button','','规格映射'),clear=make('button','','重置此规格');tools.append(pick,edit,clear);
+  const tools=make('div','tools'),edit=make('button','','规格映射'),clear=make('button','','重置此规格');
+  const fillQuantity=make('button','',`填入 ${v.quantity} 件`),fillStatus=make('p','notice');
+  fillQuantity.hidden=true;fillStatus.setAttribute('role','status');tools.append(edit,clear,fillQuantity);
+  fillQuantity.onclick=()=>{if(!fillQuantity.disabled)void fillQuantities([v])};
   const mapping=make('div','mapping');mapping.hidden=true;
   const colorSelect=make('select'),sizeSelect=make('select'),refreshOptions=make('button','','读取页面规格'),applyOptions=make('button','','应用选择'),resetColor=make('button','','重置同色映射'),onlyThis=make('input'),scopeLabel=make('label','note'),hint=make('div','note'),preview=make('img','color-preview');
   onlyThis.type='checkbox';onlyThis.checked=!!mappingState.skus[v.spec]?.exception;scopeLabel.append(onlyThis,document.createTextNode(' 仅此规格例外（不修改同色其他尺码）'));resetColor.hidden=!OPMappings.colorKey(v.spec);preview.hidden=true;preview.referrerPolicy='no-referrer';preview.onerror=()=>{preview.hidden=true};
-  colorSelect.setAttribute('aria-label','1688颜色');sizeSelect.setAttribute('aria-label','1688尺码');
+  colorSelect.setAttribute('aria-label','1688颜色');sizeSelect.setAttribute('aria-label','1688规格');
   const alias=make('input','alias');alias.value=bindings[v.spec]?.alias||v.spec;alias.placeholder='手动填写，例如：酒红色,M';alias.setAttribute('aria-label',v.spec+' 对应的1688规格');
   let choices={colors:[],sizes:[]};
   function fill(select,list,prompt,current){select.replaceChildren();const empty=make('option','',prompt);empty.value='';select.append(empty);for(const item of list){const option=make('option','',item.label);option.value=item.label;select.append(option)}select.value=list.find(x=>OPProcurement.normalize(x.label)===OPProcurement.normalize(current))?.label||''}
   function showPreview(){const image=choices.colors.find(x=>x.label===colorSelect.value)?.image;preview.hidden=!image;if(image)preview.src=image}
-  function readOptions(){choices=pageOptions(document);const parts=alias.value.split(/[,，;；|/]+/).map(s=>s.trim());fill(colorSelect,choices.colors,'选择1688颜色',parts[0]);fill(sizeSelect,choices.sizes,'选择1688尺码',parts[1]);showPreview();hint.textContent=`读取到 ${choices.colors.length} 种颜色、${choices.sizes.length} 个当前可见尺码。选择后点击应用；读取不到可手动填写。`}
-  function commit(){changeMappings(()=>OPMappings.apply(mappingState,v.spec,alias.value.trim()||v.spec,onlyThis.checked))}
-  function refreshMapping(){spec.textContent=OPMappings.aliasFor(mappingState,v.spec);if(mappingDrafts.has(v.spec))return;alias.value=bindings[v.spec]?.alias||v.spec;onlyThis.checked=!!mappingState.skus[v.spec]?.exception;const p=OPMappings.parts(alias.value);fill(colorSelect,choices.colors,'选择1688颜色',p[0]);fill(sizeSelect,choices.sizes,'选择1688尺码',p[1]);showPreview()}
+  function readOptions(){choices=pageOptions(document);colorSelect.hidden=!choices.colors.length;const parts=bindings[v.spec]?.parts||OPMappings.parts(alias.value);fill(colorSelect,choices.colors,'选择1688颜色',parts[0]);fill(sizeSelect,choices.sizes,'选择1688规格',choices.colors.length?parts[1]:parts.at(-1));showPreview();hint.textContent=`读取到 ${choices.colors.length} 种颜色、${choices.sizes.length} 个当前可见尺码。选择后点击应用；读取不到可手动填写。`}
+  function commit(target=alias.value.trim()||v.spec){stopPicking();changeMappings(()=>OPMappings.apply(mappingState,v.spec,target,onlyThis.checked))}
+  function refreshMapping(){spec.textContent=OPMappings.aliasFor(mappingState,v.spec);if(mappingDrafts.has(v.spec))return;alias.value=bindings[v.spec]?.alias||v.spec;onlyThis.checked=!!mappingState.skus[v.spec]?.exception;const p=bindings[v.spec]?.parts||OPMappings.parts(alias.value);fill(colorSelect,choices.colors,'选择1688颜色',p[0]);fill(sizeSelect,choices.sizes,'选择1688规格',choices.colors.length?p[1]:p.at(-1));showPreview()}
   function markDraft(){mappingDrafts.add(v.spec);mappingControls();hint.textContent='当前编辑尚未应用；选择后点击应用，手动输入离开输入框后保存。'}
-  alias.addEventListener('input',markDraft);alias.onchange=commit;colorSelect.onchange=()=>{markDraft();showPreview()};sizeSelect.onchange=markDraft;onlyThis.onchange=markDraft;refreshOptions.onclick=readOptions;
-  applyOptions.onclick=()=>{if(!colorSelect.value||!sizeSelect.value){hint.textContent='请选择颜色和尺码；非颜色/尺码规格可直接手动填写。';return}alias.value=colorSelect.value+','+sizeSelect.value;const scoped=onlyThis.checked;commit();hint.textContent=scoped?'已应用本页，仅当前规格例外；服务器保存状态见上方。':'已应用本页：颜色同步同色所有尺码，尺码仅当前规格（已有明确例外除外）；服务器保存状态见上方。'};
+  alias.addEventListener('input',markDraft);alias.onchange=()=>commit();colorSelect.onchange=()=>{markDraft();showPreview()};sizeSelect.onchange=markDraft;onlyThis.onchange=markDraft;refreshOptions.onclick=readOptions;
+  applyOptions.onclick=()=>{if(!sizeSelect.value||(choices.colors.length&&!colorSelect.value)){hint.textContent='请选择页面规格。';return}const scoped=onlyThis.checked;commit([colorSelect.value,sizeSelect.value].filter(Boolean));hint.textContent=scoped?'已应用本页，仅当前规格例外；服务器保存状态见上方。':'已应用本页：颜色同步同色所有尺码，尺码仅当前规格（已有明确例外除外）；服务器保存状态见上方。'};
   mapping.append(refreshOptions,colorSelect,preview,sizeSelect,scopeLabel,applyOptions,resetColor,hint,make('div','note','默认共享同色映射；也可手动填写整规格：'),alias);
-  edit.onclick=()=>{mapping.hidden=!mapping.hidden;if(!mapping.hidden)readOptions()};
-  clear.title='取消此规格例外、恢复原尺码，继续使用同色共享颜色';clear.onclick=()=>changeMappings(()=>OPMappings.reset(mappingState,v.spec));
-  resetColor.title='清除该原颜色全部映射、尺码修改及例外';resetColor.onclick=()=>changeMappings(()=>({...OPMappings.reset(mappingState,v.spec,true),reset:true}));
-  pick.onclick=()=>{picking=v;notice.textContent=`正在指定「${v.spec}」：请点击 1688 对应数量输入框或数字。不会修改数量；按 Esc 取消。`;};
-  const heading=make('div','sku-heading'),titles=make('div','sku-titles'),original=make('div','original-spec','原规格：'+v.spec);titles.append(original,spec);heading.append(titles);
-  if(v.images?.length){
-   const img=make('img','sku-image');img.alt=v.spec+' SKU图';img.referrerPolicy='no-referrer';img.loading='lazy';let imageIndex=0;
-   img.onerror=()=>{if(++imageIndex<v.images.length)img.src=v.images[imageIndex];else img.replaceWith(make('span','sku-empty','SKU图加载失败'))};img.src=v.images[0];
-   img.onclick=()=>{const overlay=make('div','image-view'),large=make('img');large.referrerPolicy='no-referrer';large.src=img.src;large.alt=img.alt;overlay.append(large);overlay.onclick=()=>overlay.remove();shadow.append(overlay)};heading.prepend(img);
-  }else heading.prepend(make('span','sku-empty','暂无SKU图'));
-  row.append(heading,numbers,status,tools,mapping);body.append(row);rows.set(v.spec,{row,selected,status,refreshMapping,mappingControls:[alias,colorSelect,sizeSelect,onlyThis,applyOptions,resetColor,clear,pick]});
+  edit.onclick=()=>{
+   if(picking?.spec===v.spec){stopPicking();mapping.hidden=true;return}
+   stopPicking();
+   for(const item of rows.values())item.mapping.hidden=true;
+   picking={spec:v.spec,color:''};row.dataset.mapping='';
+   mapping.hidden=false;readOptions();
+   hint.textContent='点击 1688 页面上的规格标签即可保存，按 Esc 取消。';
+  };
+  clear.title='取消此规格例外、恢复原尺码，继续使用同色共享颜色';clear.onclick=()=>{stopPicking();changeMappings(()=>OPMappings.reset(mappingState,v.spec))};
+  resetColor.title='清除该原颜色全部映射、尺码修改及例外';resetColor.onclick=()=>{stopPicking();changeMappings(()=>({...OPMappings.reset(mappingState,v.spec,true),reset:true}))};
+  const heading=make('div','sku-heading'),titles=make('div','sku-titles'),original=make('div','original-spec','原规格：'+v.spec);
+  const originalImage=thumbnail('订单 SKU 图','暂无订单图'),mappedImage=thumbnail('1688 SKU 图','待映射');
+  originalImage.set(v.images);titles.append(original,spec);heading.append(originalImage.box,titles,mappedImage.box);
+  row.append(heading,numbers,status,tools,fillStatus,mapping);body.append(row);
+  rows.set(v.spec,{row,selected,status,refreshMapping,mapping,hint,commit,mappedImage,fillQuantity,fillStatus,mappingControls:[edit,alias,colorSelect,sizeSelect,onlyThis,applyOptions,resetColor,clear]});
  }
- document.addEventListener('keydown',e=>{if(e.key==='Escape'&&picking){picking=null;notice.textContent='已取消指定数量框。'}},true);
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&picking){rows.get(picking.spec).mapping.hidden=true;stopPicking('已取消规格映射。')}},true);
  document.addEventListener('click',e=>{
-  if(!picking||e.composedPath().includes(host))return;
-  e.preventDefault();e.stopImmediatePropagation();
-  const el=e.target.closest?.('input,[role=spinbutton]')||e.target,v=picking,alias=bindings[v.spec]?.alias||v.spec;
-  if(value(el)===null){notice.textContent='这里不是可读取的数量，请点击实际数量框。按 Esc 可取消。';return}
-  if(!inspect(el,alias,activeLabels(document))){notice.textContent='无法同时确认颜色/尺码。请先选中对应颜色，检查“规格映射”与页面文字完全一致，再指定数量框。按 Esc 可取消。';return}
-  selectors[v.spec]={alias,selector:path(el)};bindings=OPMappings.effective(mappingState,task.variants,selectors);picking=null;notice.textContent='已指定。插件只读取数量，不修改页面、不下单。';update();
+  if(!e.isTrusted||e.composedPath().includes(host)||offerId(location.href)!==currentOffer)return;
+  const option=skuOptionAt(document,e.target);if(!option)return;
+  if(option.kind==='color'){
+   const before=pageOptions(document,true).gallery?.image;
+   galleryPick=before?{color:normalize(option.label),before,until:Date.now()+3000}:null;
+   imagesDirty=true;schedule();
+  }
+  if(!picking||mappingLoading||mappingSaving||mappingConflict||fillingQuantity)return;
+  const item=rows.get(picking.spec);
+  if(option.kind==='color'){
+   if(option.image)colorImages.set(normalize(option.label),option.image);
+   if(option.hasSizes||OPMappings.parts(picking.spec).length>1){
+    picking.color=option.label;item.hint.textContent=`已选「${option.label}」，请点击 1688 规格文字。`;return;
+   }
+  }else if(option.hasColors&&!picking.color&&!option.color){
+   item.hint.textContent='请先点击 1688 颜色，再点击规格文字。';return;
+  }else if(picking.color&&option.color&&normalize(picking.color)!==normalize(option.color)){
+   item.hint.textContent='所选颜色尚未生效，请确认 1688 页面上的颜色后再点规格。';return;
+  }
+  if(option.kind==='size'){
+   e.preventDefault();e.stopImmediatePropagation();
+  }
+  const target=option.kind==='color'?[option.label]:[option.color||(option.hasColors?picking.color:''),option.label].filter(Boolean);
+  item.mapping.hidden=true;item.commit(target);
  },true);
+ function captureGallery(gallery){
+  if(gallery?.confirmed){
+   galleryImages.set(gallery.color,gallery.image);
+   if(galleryPick?.color===gallery.color)galleryPick=null;
+  }
+  if(!galleryPick||Date.now()>galleryPick.until){galleryPick=null;return}
+  if(!gallery||gallery.color!==galleryPick.color||gallery.image===galleryPick.before||gallery.otherColor){
+   delete galleryPick.candidate;return;
+  }
+  // The selected color can update before the gallery replaces the previous image.
+  if(galleryPick.candidate!==gallery.image){
+   galleryPick.candidate=gallery.image;galleryPick.confirmAt=Date.now()+300;
+   return;
+  }
+  if(Date.now()>=galleryPick.confirmAt){galleryImages.set(gallery.color,gallery.image);galleryPick=null}
+ }
  const trackQuantity=quantityTracker();
  let last='',timer;
  function update(){
   const valid=offerId(location.href)===currentOffer;
+  if(valid&&(imagesDirty||galleryPick)){
+   imagesDirty=false;
+   const {colors,gallery,rowImages}=pageOptions(document,true);captureGallery(gallery);
+   for(const {label,image} of [...colors,...rowImages])if(image)colorImages.set(normalize(label),image);
+   for(const [spec,{mappedImage}] of rows){
+    const mapped=hasMapping(spec);
+    const color=normalize((bindings[spec].parts||OPMappings.parts(bindings[spec].alias))[0]||'');
+    const image=mapped&&colorImages.get(color);
+    const full=mapped&&galleryImages.get(color),fallback=skuImageSources(image);
+    mappedImage.set(full?[full,...fallback.filter(url=>url!==full)]:fallback,mapped?'暂无1688图':'待映射');
+   }
+  }
   const result=valid?scan(document,task.variants,bindings):new Map();
-  const changes=trackQuantity(result,valid?task.variants.map(v=>OPProcurement.tokens(bindings[v.spec]?.alias||v.spec)[0]).filter(color=>activeLabels(document).has(color)).sort().join('|'):'other-offer');
-  if(!document.hidden&&!picking&&changes.length)focusQuantity(changes[changes.length-1]);
+  const changes=trackQuantity(result,valid?task.variants.map(v=>tokensFor(v.spec)[0]).filter(color=>activeLabels(document).has(color)).sort().join('|'):'other-offer');
+  if(!document.hidden&&!picking&&!fillingQuantity&&changes.length)focusQuantity(changes[changes.length-1]);
   const checked=reconcile(task.variants,result,ledger,activeLabels(document),bindings,valid);
   const signature=JSON.stringify([...checked]);if(signature===last)return;last=signature;
   let matches=0;
@@ -260,7 +370,8 @@
  document.addEventListener('change',followQuantity,true);
  document.addEventListener('click',followQuantity,true);
  document.addEventListener('input',schedule,true);document.addEventListener('change',schedule,true);document.addEventListener('click',schedule,true);
- const observer=new MutationObserver(schedule);observer.observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});
+ const observer=new MutationObserver(()=>{imagesDirty=true;schedule()});observer.observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});
+ document.addEventListener('load',e=>{if(e.target.tagName==='IMG'){imagesDirty=true;schedule()}},true);
  // Some frameworks update input.value without a DOM mutation or input event.
  const poll=setInterval(()=>{if(!document.hidden)update()},800);
  window.addEventListener('pagehide',()=>{clearInterval(poll);clearTimeout(timer);clearTimeout(flashTimer);observer.disconnect()},{once:true});

@@ -40,20 +40,26 @@
   if(sku.legacyAlias)return sku.legacyAlias;
   return key&&sku.tail?[source[0],...sku.tail].join(','):spec;
  }
- function effective(state,variants,selectors={}){
-  return Object.fromEntries(variants.map(v=>{
-   const alias=aliasFor(state,v.spec),binding=selectors[v.spec];
-   return [v.spec,{alias,...(binding?.selector&&equivalent(binding.alias,alias)?{selector:binding.selector}:{})}];
+ function effective(state,variants){
+  return Object.fromEntries(variants.map(({spec})=>{
+   const alias=aliasFor(state,spec),rule=state.skus[spec],source=parts(spec),shared=state.colors[colorKey(spec)];
+   const exact=rule?.exception?rule.tail:(shared||!rule?.legacyAlias)&&(rule?.tail||parts(shared).length>1)
+    ?[shared||source[0],...(rule?.tail||source.slice(1))]:null;
+   return [spec,{alias,...(exact?{parts:exact}:{})}];
   }));
  }
  function apply(state,spec,alias,onlyThis=false){
-  alias=String(alias||'').trim();if(!alias||alias.length>300)throw Error('请输入有效的1688规格（最多300字）');
-  const key=colorKey(spec),source=parts(spec),target=parts(alias);
-  if(onlyThis||!key||target.length<2){state.skus[spec]={exception:alias};return {scope:'sku',spec}}
+  const selected=Array.isArray(alias)?alias.map(value=>value.trim()).filter(Boolean):null;
+  alias=selected?selected.join(','):String(alias||'').trim();
+  if(!alias||alias.length>300)throw Error('请输入有效的1688规格（最多300字）');
+  const key=colorKey(spec),source=parts(spec),target=selected||parts(alias);
+  if(onlyThis||!key||target.length<2){
+   state.skus[spec]={exception:alias,...(selected?{tail:selected}:{})};return {scope:'sku',spec};
+  }
   state.colors[key]=target[0];
   // Old whole-SKU aliases must never silently override a new shared color.
   for(const name of Object.keys(state.skus))if(colorKey(name)===key)delete state.skus[name].legacyAlias;
-  const item={};if(!equivalent(source.slice(1).join(','),target.slice(1).join(',')))item.tail=target.slice(1);
+  const item={};if(JSON.stringify(source.slice(1).map(normalize))!==JSON.stringify(target.slice(1).map(normalize)))item.tail=target.slice(1);
   if(Object.keys(item).length)state.skus[spec]=item;else delete state.skus[spec];
   return {scope:'color',color:key,spec};
  }

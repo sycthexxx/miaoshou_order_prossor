@@ -214,7 +214,7 @@ func TestProcurementWebSocketAuthenticationAndCompleteSnapshot(t *testing.T) {
 	}
 }
 
-func TestSupplierChatCaptureRefreshesShippedSummaryOverAccountStream(t *testing.T) {
+func TestSupplierMappingRefreshesShippedSummaryOverAccountStream(t *testing.T) {
 	dir := t.TempDir()
 	db, err := store.Open(filepath.Join(dir, "db"))
 	if err != nil {
@@ -263,15 +263,15 @@ func TestSupplierChatCaptureRefreshesShippedSummaryOverAccountStream(t *testing.
 	}
 	before := readRevision()
 	w := authRequest(handler, cookie, "POST", base+"/source-supplier/capture",
-		`{"productId":"100","name":"厂家A","chatUrl":"https://air.1688.com/app/ocms-fusion-components-1688/def_cbu_web_im/index.html?siteid=cnalichn&touid=cnalichnshop"}`)
+		`{"productId":"100","name":"厂家B"}`)
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if after := readRevision(); after == "" || after == before {
-		t.Fatal("chat-only update did not invalidate the shipped summary")
+		t.Fatal("supplier mapping did not invalidate the shipped summary")
 	}
 	summary := authRequest(handler, cookie, "GET", base+"/shipped-summary", "")
-	if summary.Code != http.StatusOK || !strings.Contains(summary.Body.String(), `"chatUrl":"https://air.1688.com/`) {
+	if summary.Code != http.StatusOK || !strings.Contains(summary.Body.String(), `"name":"厂家B"`) {
 		t.Fatal(summary.Code, summary.Body.String())
 	}
 }

@@ -1,11 +1,12 @@
 import {mkdir,open,rename,readFile} from 'node:fs/promises';
 import path from 'node:path';
 let sequence=0;
+export const translationPath = '/api/order/package/getTranslatedOpOrderPackageList';
 export const endpoints = new Set([
  '/api/order/package/render_list/getOpOrderPackageIdAndOutboundInfoMap',
  '/api/platform/tiktok/item/item/searchItemList',
  '/api/order/package/render_list/searchOrderPackageList',
- '/api/order/package/getTranslatedOpOrderPackageList',
+ translationPath,
  '/api/order/purchase/purchase_item_source/getList'
 ]);
 // Exact response bytes are retained; credentials and arbitrary request headers are never archived.

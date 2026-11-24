@@ -14,13 +14,14 @@ import (
 // OrderEventFile is atomically published by the account browser after a fresh
 // exact order-number lookup. The notification itself is never used as order state.
 type OrderEventFile struct {
-	Version    int      `json:"version"`
-	AccountKey string   `json:"accountId"`
-	MessageID  string   `json:"messageId"`
-	OrderNo    string   `json:"orderNumber"`
-	Kind       string   `json:"kind"`
-	CapturedAt string   `json:"capturedAt"`
-	Packages   []object `json:"packages"`
+	Version      int      `json:"version"`
+	AccountKey   string   `json:"accountId"`
+	MessageID    string   `json:"messageId"`
+	OrderNo      string   `json:"orderNumber"`
+	Kind         string   `json:"kind"`
+	CapturedAt   string   `json:"capturedAt"`
+	Packages     []object `json:"packages"`
+	Translations []object `json:"translations,omitempty"`
 }
 
 type OrderEvent struct {
@@ -209,6 +210,16 @@ func ImportOrderEvent(ctx context.Context, db *sql.DB, account Account, raw []by
 	n, err := r.RowsAffected()
 	if err != nil || n == 0 {
 		return err
+	}
+	// Commit specifications with the order, before notifying procurement subscribers.
+	for _, p := range ev.Translations {
+		id := text(p["opOrderPackageId"])
+		if !seen[id] {
+			continue
+		}
+		if err := saveOrderTranslations(tx, account.ID, id, captured, objects(p["items"])); err != nil {
+			return err
+		}
 	}
 	for _, p := range ev.Packages {
 		id := text(p["opOrderPackageId"])

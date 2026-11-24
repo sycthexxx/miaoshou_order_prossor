@@ -17,12 +17,13 @@ import (
 var firstMileRunID = regexp.MustCompile(`^[0-9]{13}$`)
 
 type firstMileSettings struct {
+	syncPause
 	Enabled         *bool `json:"enabled"`
 	IntervalMinutes int   `json:"intervalMinutes"`
 }
 
 func (s firstMileSettings) valid() bool {
-	return s.Enabled != nil && s.IntervalMinutes >= 1 && s.IntervalMinutes <= 1440
+	return s.Enabled != nil && s.IntervalMinutes >= 1 && s.IntervalMinutes <= 1440 && s.syncPause.valid()
 }
 
 func saveSyncSettings(file string, settings any) error {
@@ -99,7 +100,7 @@ func registerFirstMile(mux *http.ServeMux, db *sql.DB, dir string, g *browserGat
 		}
 		var settings firstMileSettings
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&settings) != nil || !settings.valid() {
-			send(w, 400, map[string]string{"error": "请输入 1 到 1440 分钟的整数同步间隔"})
+			send(w, 400, map[string]string{"error": "请输入 1 到 1440 分钟的间隔。不自动同步的开始、结束时间须同时填写且不同"})
 			return
 		}
 		if err := saveSyncSettings(filepath.Join(dir, "first-mile-settings.json"), settings); err != nil {

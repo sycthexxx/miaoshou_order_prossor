@@ -11,8 +11,7 @@ import (
 func migrateSuppliers(db *sql.DB) error {
 	_, e := db.Exec(`CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id INTEGER NOT NULL,platform TEXT NOT NULL,name TEXT NOT NULL,UNIQUE(account_id,platform,name));
  CREATE TABLE IF NOT EXISTS supplier_evidence(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id INTEGER NOT NULL,package_id TEXT NOT NULL,purchase_id TEXT NOT NULL,supplier_id INTEGER NOT NULL REFERENCES suppliers(id),order_no TEXT NOT NULL,purchase_no TEXT NOT NULL,captured_at TEXT NOT NULL,source_file TEXT NOT NULL,UNIQUE(account_id,package_id,purchase_id));
- CREATE TABLE IF NOT EXISTS source_suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id INTEGER NOT NULL,source TEXT NOT NULL,site TEXT NOT NULL,product_id TEXT NOT NULL,supplier_id INTEGER NOT NULL REFERENCES suppliers(id),updated_at TEXT NOT NULL,UNIQUE(account_id,source,site,product_id));
- CREATE TABLE IF NOT EXISTS supplier_chat_links(account_id INTEGER NOT NULL,supplier_id INTEGER NOT NULL REFERENCES suppliers(id),chat_url TEXT NOT NULL,seller_nick TEXT NOT NULL,PRIMARY KEY(account_id,supplier_id));`)
+ CREATE TABLE IF NOT EXISTS source_suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id INTEGER NOT NULL,source TEXT NOT NULL,site TEXT NOT NULL,product_id TEXT NOT NULL,supplier_id INTEGER NOT NULL REFERENCES suppliers(id),updated_at TEXT NOT NULL,UNIQUE(account_id,source,site,product_id));`)
 	return e
 }
 

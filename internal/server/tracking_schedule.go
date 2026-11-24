@@ -16,6 +16,7 @@ import (
 const trackingSettingsFile = "tracking-sync-settings.json"
 
 type trackingSchedule struct {
+	syncPause
 	Enabled    *bool `json:"enabled"`
 	MinMinutes int   `json:"minMinutes"`
 	MaxMinutes int   `json:"maxMinutes"`
@@ -25,7 +26,7 @@ type trackingSchedule struct {
 
 func (s trackingSchedule) valid() bool {
 	return s.Enabled != nil && s.MinMinutes >= 1 && s.MinMinutes <= s.MaxMinutes && s.MaxMinutes <= 1440 &&
-		s.MinSeconds >= 1 && s.MinSeconds <= s.MaxSeconds && s.MaxSeconds <= 300
+		s.MinSeconds >= 1 && s.MinSeconds <= s.MaxSeconds && s.MaxSeconds <= 300 && s.syncPause.valid()
 }
 
 func readTrackingSchedule(file string) (trackingSchedule, error) {
@@ -65,7 +66,7 @@ func registerTrackingSchedule(ctx context.Context, mux *http.ServeMux, dir strin
 			}
 			var settings trackingSchedule
 			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&settings) != nil || !settings.valid() {
-				send(w, 400, map[string]string{"error": "轮次间隔须为 1～1440 分钟，逐单间隔须为 1～300 秒，最小值不能大于最大值"})
+				send(w, 400, map[string]string{"error": "请检查间隔范围。不自动同步的开始、结束时间须同时填写且不同"})
 				return
 			}
 			if err := saveSyncSettings(file, settings); err != nil {
@@ -125,7 +126,7 @@ func (g *browserGateway) runTrackingSchedules(ctx context.Context, dir string, n
 					task.settings = values
 					task.next = now.Add(trackingDelay(settings.MinMinutes, settings.MaxMinutes, time.Minute))
 				}
-				if !now.Before(task.next) {
+				if !now.Before(task.next) && !settings.pausedAt(now) {
 					runCtx, cancel := context.WithCancel(ctx)
 					task.done, task.cancel = make(chan struct{}), cancel
 					go func() {
@@ -181,7 +182,7 @@ func (g *browserGateway) syncPendingWaybills(ctx context.Context, account store.
 			case <-timer.C:
 			}
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || settings.pausedAt(time.Now()) {
 			break
 		}
 		var pending bool

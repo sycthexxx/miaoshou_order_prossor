@@ -29,10 +29,7 @@ type shippedPurchase struct {
 }
 
 type shippedFactory struct {
-	Name    string `json:"name"`
-	ChatURL string `json:"chatUrl,omitempty"`
-	OfferID string `json:"offerId,omitempty"`
-	has1688 bool
+	Name    string             `json:"name"`
 	Missing int                `json:"missing"`
 	Groups  []*shippedPurchase `json:"groups"`
 }
@@ -63,14 +60,7 @@ func ShippedSummary(db rowsQuerier, account string) ([]*shippedFactory, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	factories, err := groupShippedOrders(result["items"].([]object), sellers, mappings)
-	if err != nil {
-		return nil, err
-	}
-	if err := shippedSupplierContacts(db, account, factories); err != nil {
-		return nil, err
-	}
-	return factories, nil
+	return groupShippedOrders(result["items"].([]object), sellers, mappings)
 }
 
 func groupShippedOrders(packages []object, sellers map[[2]string]string, mappings map[string]object) ([]*shippedFactory, error) {
@@ -96,7 +86,7 @@ func groupShippedOrders(packages []object, sellers map[[2]string]string, mapping
 				number = validShippedNumber(purchase.Number)
 			}
 			linked := shippedItems(items, purchase.ItemIDs, len(purchases) == 1)
-			// Keep the group header and contact aligned with the linked offer's supplier.
+			// Prefer the current supplier mapping over historical purchase evidence.
 			name := shippedFactoryFromSources(linked, mappings)
 			if name == "" {
 				name = sellers[[2]string{pkg, purchase.ID}]
@@ -108,10 +98,6 @@ func groupShippedOrders(packages []object, sellers map[[2]string]string, mapping
 			if factory == nil {
 				factory = &shippedFactory{Name: name, Groups: []*shippedPurchase{}}
 				factories[name] = factory
-			}
-			factory.has1688 = factory.has1688 || purchase.Platform == "1688"
-			if name != "未指定厂家" && factory.OfferID == "" {
-				factory.OfferID = shippedContactOffer(linked, mappings, name)
 			}
 			shipments := []firstMileShipment{}
 			for _, shipment := range purchase.Shipments {
@@ -210,27 +196,6 @@ func shippedOfferID(source object) string {
 	offer := firstText(source["sourceItemId"], source["productId"])
 	if text(source["source"]) != "1688" || !offerNumber.MatchString(offer) {
 		return ""
-	}
-	return offer
-}
-
-func shippedContactOffer(items []object, mappings map[string]object, factory string) string {
-	var offer string
-	for _, item := range items {
-		for _, source := range objects(item["sourceList"]) {
-			product := shippedOfferID(source)
-			if product == "" {
-				continue
-			}
-			key, _ := json.Marshal([]string{"1688", firstText(source["sourceSite"], source["site"]), product})
-			name := text(mappings["source:"+string(key)]["name"])
-			if name == factory {
-				return product
-			}
-			if name != "" && strings.HasSuffix(name, factory) {
-				offer = product
-			}
-		}
 	}
 	return offer
 }

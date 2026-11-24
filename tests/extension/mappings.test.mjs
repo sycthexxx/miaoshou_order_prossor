@@ -36,10 +36,18 @@ test('conflicting legacy aliases are retained until new shared rule overrides al
  apply(state,'浅咖啡,M','浅咖,M');
  assert.equal(aliasFor(state,'浅咖啡,L'),'浅咖,1XL');assert.equal(aliasFor(state,'浅咖啡,S'),'浅咖,S');
 });
-test('DOM bindings are page local and ignored whenever effective alias changed',()=>{
- const state=empty(),selectors={'浅咖啡,L':{alias:'浅咖啡,L',selector:'#old'}};
- assert.equal(effective(state,variants,selectors)['浅咖啡,L'].selector,'#old');apply(state,'浅咖啡,L','浅咖,L');
- assert.equal(effective(state,variants,selectors)['浅咖啡,L'].selector,undefined);
+test('effective mappings use labels only and discard old selectors',()=>{
+ const state=empty();apply(state,'浅咖啡,L','浅咖,L');
+ assert.deepEqual(effective(state,variants)['浅咖啡,L'],{alias:'浅咖,L'});
  const cleaned=migrate({...state,skus:{'浅咖啡,L':{exception:'米色,L',selector:'#do-not-save'}}});
  assert.deepEqual(cleaned.skus['浅咖啡,L'],{exception:'米色,L'});
+});
+test('keeps page option labels intact across save and reload, including single-option offers',()=>{
+ const state=empty(),spec='白色,M';
+ const variant=[{spec}];
+ for(const [target,onlyThis] of [[['基础/款','加厚款/两件装'],false],[['红色','加厚款/两件装'],true],[['加厚款/两件装'],false]]){
+  apply(state,spec,target,onlyThis);
+  const saved=migrate(JSON.parse(JSON.stringify(state)));
+  assert.deepEqual(effective(saved,variant)[spec],{alias:target.join(','),parts:target});
+ }
 });

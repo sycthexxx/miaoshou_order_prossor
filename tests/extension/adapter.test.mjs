@@ -9,11 +9,12 @@ class Element {
  get textContent(){return this.text+this.children.map(x=>x.textContent).join('')}
  getAttribute(name){return this.attrs[name]??null}
  getClientRects(){return this.attrs.hidden?[]:[{}]}
- matches(selector){return selector.split(',').some(x=>x==='input'?this.tagName==='INPUT':['script','style'].includes(x)?this.tagName===x.toUpperCase():false)}
- querySelectorAll(selector){const all=[];const walk=el=>{for(const child of el.children){all.push(child);walk(child)}};walk(this);if(selector==='*')return all;if(selector.includes('input:not'))return all.filter(x=>x.tagName==='INPUT');return all.filter(x=>x.attrs['aria-selected']==='true'||/(selected|active|checked)/.test(x.className))}
- closest(selector){let el=this;while(el){if(selector.split(',').some(s=>s==='input'?el.tagName==='INPUT':s==='button'?el.tagName==='BUTTON':s==='[role=spinbutton]'?el.attrs.role==='spinbutton':s==='[role=button]'?el.attrs.role==='button':false))return el;el=el.parentElement}return null}
+ getBoundingClientRect(){return this.attrs.rect||{left:600,top:350,right:700,bottom:390,width:100,height:40}}
+ matches(selector){return selector.split(',').some(x=>x.startsWith('.')?this.className.split(' ').includes(x.slice(1)):['input','script','style'].includes(x)&&this.tagName===x.toUpperCase())}
+ querySelectorAll(selector){const all=[];const walk=el=>{for(const child of el.children){all.push(child);walk(child)}};walk(this);if(selector==='*')return all;if(selector==='img')return all.filter(x=>x.tagName==='IMG');if(selector==='.od-gallery-list img.preview-img')return all.filter(x=>x.tagName==='IMG'&&x.className.split(' ').includes('preview-img'));if(selector.includes('input:not'))return all.filter(x=>x.tagName==='INPUT');return all.filter(x=>x.attrs['aria-selected']==='true'||/(selected|active|checked)/.test(x.className))}
+ closest(selector){let el=this;while(el){if(el.matches(selector)||selector.split(',').some(s=>s==='button'?el.tagName==='BUTTON':s==='[role=spinbutton]'?el.attrs.role==='spinbutton':s==='[role=button]'?el.attrs.role==='button':false))return el;el=el.parentElement}return null}
  contains(el){return el===this||this.querySelectorAll('*').includes(el)}
- querySelector(selector){return this.querySelectorAll('*').find(x=>selector.startsWith('#')?x.attrs.id===selector.slice(1):x.tagName===selector.toUpperCase())||null}
+ querySelector(selector){if(selector==='.item-input-number input')return this.querySelector('.item-input-number')?.querySelector('input')||null;return this.querySelectorAll('*').find(x=>selector.startsWith('#')?x.attrs.id===selector.slice(1):selector.startsWith('.')?x.matches(selector):x.tagName===selector.toUpperCase())||null}
 }
 globalThis.getComputedStyle=()=>({visibility:'visible'});
 const makeRow=(size,n,id)=>new Element('div','',{},[new Element('span',size),new Element('span','库存897套'),new Element('input','',{value:String(n),id})]);
@@ -27,11 +28,20 @@ test('selected color plus exact size; changed quantity and color recompute',()=>
  assert.deepEqual([...scan(f.doc,variants)],[['黑色,M',null],['酒红色,M',3],['黑色,S',null]]);
  f.input.value='';assert.equal(scan(f.doc,variants).get('酒红色,M'),null);
 });
-test('ambiguous inputs never green; manual binding resolves exact row only',()=>{
+test('ambiguous inputs never green',()=>{
  const f=fixture();const other=makeRow('M',9,'duplicate');other.parentElement=f.doc;f.doc.children.push(other);const variants=[{spec:'黑色,M'}];
  assert.equal(scan(f.doc,variants).get('黑色,M'),null);
- assert.equal(scan(f.doc,variants,{'黑色,M':{selector:'#m',alias:'黑色,M'}}).get('黑色,M'),1);
- f.black.className='';assert.equal(scan(f.doc,variants,{'黑色,M':{selector:'#m',alias:'黑色,M'}}).get('黑色,M'),null);
+ f.black.className='';assert.equal(scan(f.doc,variants).get('黑色,M'),null);
+});
+test('only fills a unique mapped quantity field and respects its limits',async()=>{
+ const f=fixture(),variants=[{spec:'Black,M'}],bindings={'Black,M':{alias:'黑色,M'}};
+ const fill=()=>OPProcurementDOM.fillSkuQuantity(f.doc,variants,bindings,'Black,M',3);
+ f.black.className='';await assert.rejects(fill,/选中映射/);
+ f.black.className='selected';f.input.attrs['aria-valuemax']='2';await assert.rejects(fill,/超出/);
+ assert.equal(f.input.value,'1');
+ const duplicate=makeRow('M',4,'duplicate');duplicate.parentElement=f.doc;f.doc.children.push(duplicate);
+ await assert.rejects(fill,/选中映射/);
+ assert.equal(duplicate.children[2].value,'4');
 });
 test('aliases need exact match and cannot double-count one input',()=>{
  const f=fixture();const variants=[{spec:'Black,M'},{spec:'黑色,M'}];
@@ -52,10 +62,158 @@ test('reads page color labels without count badges and sizes without stock/price
  const options=OPProcurementDOM.pageOptions(doc);
  assert.deepEqual(options.colors,[{label:'酒红色',image:'https://images.example/red.jpg'},{label:'藏青色',image:'https://images.example/navy.jpg'}]);
  assert.deepEqual(options.sizes,[{label:'1XL'},{label:'5XL'}]);
+ const {skuOptionAt}=OPProcurementDOM;
+ const red=colors.children[1].children[0],size=sizes.children[1];
+ red.className='selected';
+ assert.deepEqual(skuOptionAt(doc,red.children[1]),{kind:'color',label:'酒红色',image:'https://images.example/red.jpg',hasSizes:true});
+ assert.deepEqual(skuOptionAt(doc,size.children[0]),{kind:'size',label:'1XL',color:'酒红色',hasColors:true});
+ assert.equal(skuOptionAt(doc,size.children[2]),null);
+ assert.equal(skuOptionAt(doc,doc.children[2]),null);
 });
 test('missing page options does not fabricate a mapping',()=>{
  const doc=new Element('main','',{},[new Element('span','海军蓝'),new Element('span','¥52'),new Element('span','库存999')]);
  assert.deepEqual(OPProcurementDOM.pageOptions(doc),{colors:[],sizes:[]});
+});
+test('clicks an annotated size and checks quantities against the complete label',()=>{
+ const white=new Element('button','白色',{class:'selected'});
+ const colors=new Element('section','',{},[new Element('div','颜色'),white]);
+ const l=makeRow('L 【建议体重80-120斤】',0,'l');
+ const text=new Element('span','XL '),note=new Element('span','【建议体重120-160斤】');
+ const xlLabel=new Element('span','',{},[text,note]);
+ const input=new Element('input','',{value:'1'});
+ const xl=new Element('div','',{},[xlLabel,new Element('span','¥15.5'),new Element('span','库存9983件'),input]);
+ const doc=new Element('main','',{},[colors,new Element('section','',{},[new Element('div','尺码'),l,xl])]);
+ assert.deepEqual(OPProcurementDOM.pageOptions(doc).sizes,[{label:'L 【建议体重80-120斤】'},{label:'XL 【建议体重120-160斤】'}]);
+ for(const el of [xlLabel,text,note]){
+  assert.deepEqual(OPProcurementDOM.skuOptionAt(doc,el),{kind:'size',label:'XL 【建议体重120-160斤】',color:'白色',hasColors:true});
+ }
+ assert.equal(OPProcurementDOM.skuOptionAt(doc,input),null);
+ const spec='布兰科,XL [建议体重：60-80 kg]';
+ assert.equal(scan(doc,[{spec}],{[spec]:{alias:'白色,XL 【建议体重120-160斤】'}}).get(spec),1);
+ assert.equal(scan(doc,[{spec}],{[spec]:{alias:'白色,XL 【建议体重80-120斤】'}}).get(spec),null);
+});
+test('maps a size joined to its weight or weight range without shortening the label',()=>{
+ const white=new Element('button','白色',{class:'selected'});
+ const joined=makeRow('XL200斤',2,'joined'),range=makeRow('XL 160-200斤',3,'range');
+ for(const row of [joined,range]){row.className='expand-view-item';row.children[0].className='item-label'}
+ const list=new Element('div','',{class:'expand-view-list'},[joined,range]);
+ const doc=new Element('main','',{},[new Element('section','',{},[new Element('div','颜色'),white]),list]);
+ assert.deepEqual(OPProcurementDOM.pageOptions(doc).sizes,[{label:'XL200斤'},{label:'XL 160-200斤'}]);
+ assert.deepEqual(OPProcurementDOM.skuOptionAt(doc,joined.children[0]),{kind:'size',label:'XL200斤',color:'白色',hasColors:true});
+ assert.deepEqual([...scan(doc,[{spec:'白色,XL200斤'},{spec:'白色,XL 160-200斤'}])],[['白色,XL200斤',2],['白色,XL 160-200斤',3]]);
+});
+test('uses the expand-view item label without guessing its format or treating tracking data as identifiers',()=>{
+ const white=new Element('button','白色',{class:'selected'});
+ const label=new Element('span','加厚款/两件装',{class:'item-label','data-spm-anchor-id':'a261y.skuSelection.i1'});
+ const input=new Element('input','',{value:'2',role:'spinbutton'});
+ let control=input;
+ for(let i=0;i<7;i++)control=new Element('div','',{},[control]);
+ const row=new Element('div','',{class:'expand-view-item v-flex'},[new Element('div','',{},[label]),new Element('span','库存9955件'),control]);
+ const doc=new Element('main','',{},[new Element('section','',{},[new Element('div','颜色'),white]),new Element('div','',{class:'expand-view-list'},[row])]);
+ assert.deepEqual(OPProcurementDOM.pageOptions(doc).sizes,[{label:'加厚款/两件装'}]);
+ assert.deepEqual(OPProcurementDOM.skuOptionAt(doc,label),{kind:'size',label:'加厚款/两件装',color:'白色',hasColors:true});
+ assert.equal(OPProcurementDOM.skuOptionAt(doc,input),null);
+ const bindings={'原规格':{alias:'白色,加厚款/两件装',parts:['白色','加厚款/两件装']}};
+ assert.equal(scan(doc,[{spec:'原规格'}],bindings).get('原规格'),2);
+});
+test('a color with its own quantity row maps and fills as a single specification',async()=>{
+ const photo=new Element('img','',{src:'https://images.example/red-green.jpg'});
+ const label=new Element('span','红绿',{class:'item-label'});
+ const input=new Element('input','',{value:'1'});
+ const row=new Element('div','',{class:'expand-view-item'},[
+  new Element('div','',{},[photo,label]),new Element('span','¥4.99'),new Element('span','库存2012顶'),input
+ ]);
+ const list=new Element('div','',{class:'expand-view-list'},[row]);
+ const doc=new Element('main','',{},[new Element('div','颜色'),list]);
+ assert.deepEqual(OPProcurementDOM.pageOptions(doc),{colors:[],sizes:[{label:'红绿'}]});
+ for(const target of [label,photo]){
+  assert.deepEqual(OPProcurementDOM.skuOptionAt(doc,target),{kind:'size',label:'红绿',color:'',hasColors:false});
+ }
+ assert.equal(OPProcurementDOM.skuOptionAt(doc,input),null);
+ for(const parts of [['红绿'],['红绿','红绿']]){
+  const variants=[{spec:'红色和绿色'}],bindings={'红色和绿色':{parts}};
+  await OPProcurementDOM.fillSkuQuantity(doc,variants,bindings,'红色和绿色',1);
+  assert.equal(scan(doc,variants,bindings).get('红色和绿色'),1);
+ }
+});
+test('reads the supplied SKU row even without an expand-view-list wrapper',async()=>{
+ const photo=new Element('img','',{src:'https://cbu01.alicdn.com/img/ibank/sku.jpg_sum.jpg'});
+ const imageBox=new Element('div','',{class:'ant-image v-image-wrap item-image-icon'},[photo]);
+ const label=new Element('span','红绿',{class:'item-label'});
+ const input=new Element('input','',{role:'spinbutton',value:'1'});
+ const counter=new Element('span','',{class:'item-input-number'},[new Element('div','',{},[input])]);
+ const row=new Element('div','',{class:'expand-view-item v-flex'},[
+  new Element('div','',{class:'v-flex'},[imageBox,label]),
+  new Element('span','¥4.99'),new Element('span','库存2012顶'),counter
+ ]);
+ const skuSection=new Element('section','',{},[new Element('h3','颜色'),new Element('div','',{},[row]),new Element('div','其它说明')]);
+ const related=new Element('section','',{},[new Element('h3','颜色'),new Element('button','其它商品颜色')]);
+ const doc=new Element('main','',{},[skuSection,related]);
+ assert.deepEqual(OPProcurementDOM.pageOptions(doc),{colors:[],sizes:[{label:'红绿'}]});
+ for(const target of [label,photo,imageBox]){
+  assert.deepEqual(OPProcurementDOM.skuOptionAt(doc,target),{kind:'size',label:'红绿',color:'',hasColors:false});
+ }
+ assert.equal(OPProcurementDOM.skuOptionAt(doc,input),null);
+ assert.equal(OPProcurementDOM.skuOptionAt(doc,counter),null);
+ assert.equal(scan(doc,[{spec:'红绿'}]).get('红绿'),1);
+});
+test('recognizes a single SKU row with different wrappers and no size heading',async()=>{
+ const rect=(left,right,top=220,bottom=248)=>({left,right,top,bottom});
+ const photo=new Element('img','',{src:'https://images.example/red-green.jpg',rect:rect(0,32)});
+ const label=new Element('span','红绿',{rect:rect(40,80)});
+ const input=new Element('input','',{role:'spinbutton',value:'2',rect:rect(300,332)});
+ const row=new Element('div','',{},[
+  new Element('div','',{rect:rect(0,80)},[photo,label]),
+  new Element('span','¥4.99',{rect:rect(160,200)}),new Element('span','库存2012顶',{rect:rect(210,280)}),input
+ ]);
+ for(const head of ['', '颜色']){
+  const doc=new Element('main','',{},[new Element('h3',head,{rect:rect(0,80,170,200)}),row]);
+  assert.deepEqual(OPProcurementDOM.pageOptions(doc),{colors:[],sizes:[{label:'红绿'}]});
+  for(const target of [label,photo]){
+   assert.deepEqual(OPProcurementDOM.skuOptionAt(doc,target),{kind:'size',label:'红绿',color:'',hasColors:false});
+  }
+  const variants=[{spec:'红色和绿色'}],bindings={'红色和绿色':{parts:['红绿']}};
+  await OPProcurementDOM.fillSkuQuantity(doc,variants,bindings,'红色和绿色',2);
+ }
+});
+test('1688 SKU photos prefer the original URL and retain the thumbnail as a fallback',()=>{
+ const original='https://cbu01.alicdn.com/img/sku.jpg';
+ const {skuImageSources}=OPProcurementDOM;
+ for(const suffix of ['_50x50.jpg','_100x100q90.jpg_.webp','?x-oss-process=image%2Fresize%2Cw_60']){
+  assert.deepEqual(skuImageSources(original+suffix),[original,original+suffix]);
+ }
+ assert.deepEqual(skuImageSources(original),[original]);
+ const external='https://images.example/img/sku.jpg_50x50.jpg';
+ assert.deepEqual(skuImageSources(external),[external]);
+});
+test('reads the displayed gallery photo and verifies its SKU when the image IDs match',()=>{
+ const base='https://cbu01.alicdn.com/';
+ const color=(label,file,attrs)=>new Element('button','',attrs,[new Element('img','',{src:base+file+'_40x40.jpg'}),new Element('span',label)]);
+ const red=color('红色','red.jpg',{class:'selected'}),black=color('黑色','black.jpg',{});
+ const gallery=new Element('img','',{rect:{left:15,top:80,right:515,bottom:580,width:500,height:500}});
+ Object.assign(gallery,{src:base+'red.jpg',naturalWidth:650,naturalHeight:650});
+ const unrelated=new Element('img','',{rect:{left:900,top:80,right:1500,bottom:680,width:600,height:600}});
+ Object.assign(unrelated,{src:base+'other.jpg',naturalWidth:650,naturalHeight:650});
+ const colors=new Element('section','',{},[new Element('span','颜色'),red,black]);
+ const doc=new Element('main','',{},[gallery,unrelated,colors]);
+ const reading=()=>OPProcurementDOM.pageOptions(doc,true).gallery;
+ assert.deepEqual(reading(),{image:gallery.src,color:'红色',confirmed:true});
+ red.className='';black.className='selected';
+ assert.deepEqual(reading(),{image:gallery.src,color:'黑色',confirmed:false,otherColor:true});
+ gallery.src=base+'another-black-image.jpg';
+ assert.deepEqual(reading(),{image:gallery.src,color:'黑色',confirmed:false,otherColor:false});
+});
+test('prefers the visible 1688 preview slide and matches its WebP URL to the SKU thumbnail',()=>{
+ const original='https://cbu01.alicdn.com/img/ibank/O1CN01toej6qrpg9C3thOC_!!2208504019122-0-cib.jpg';
+ const photo=(src,left)=>Object.assign(new Element('img','',{class:'ant-image-img preview-img',rect:{left,top:20,right:left+190,bottom:220,width:190,height:200}}),{src,naturalWidth:650,naturalHeight:700});
+ const current=photo(original+'_.webp',0),offscreen=photo('https://cbu01.alicdn.com/other.jpg',190);
+ const list=new Element('ul','',{class:'od-gallery-list no-scrollbar'},[new Element('li','',{},[offscreen]),new Element('li','',{},[current])]);
+ const wrapper=new Element('div','',{class:'od-gallery-list-wapper',rect:current.getBoundingClientRect()},[list]);
+ const preview=new Element('div','',{class:'od-gallery-preview'},[wrapper]);
+ const coffee=new Element('button','',{},[new Element('img','',{src:original+'_40x40.jpg'}),new Element('span','浅咖')]);
+ const colors=new Element('section','',{},[new Element('span','颜色'),coffee]);
+ const doc=new Element('main','',{},[preview,colors]);
+ assert.deepEqual(OPProcurementDOM.pageOptions(doc,true).gallery,{image:current.src,color:'浅咖',confirmed:true});
 });
 
 test('quantity input and plus/minus follow only the uniquely matched SKU',()=>{

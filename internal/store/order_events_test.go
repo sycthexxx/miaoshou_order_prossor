@@ -39,6 +39,7 @@ func TestIncrementalOrderReplayAndScopePrecedence(t *testing.T) {
 	num := "587279992876074977"
 	p := object{"platformOrderSn": num, "subPackageList": []object{{"orderInfo": object{"opOrderId": "mergedOrder", "platformOrderSn": "childNumber"}}}, "opOrderPackageId": "1", "appPackageStatus": "wait_seller_send", "appPackageOperateStatus": "wait_audit", "appPurchaseStatus": "0", "items": []object{{"opOrderItemId": "i", "quantity": "1"}}}
 	event := OrderEventFile{Version: 1, AccountKey: account.StorageKey, MessageID: "m1", OrderNo: num, Kind: "new_order", CapturedAt: "2026-11-20T02:00:00.000Z", Packages: []object{p}}
+	event.Translations = []object{{"opOrderPackageId": "1", "items": []object{{"opOrderItemId": "i", "skuSubCnName": "黑色,XXL"}}}}
 	apply := func(expectErr bool) {
 		t.Helper()
 		b, e := json.Marshal(event)
@@ -63,6 +64,10 @@ func TestIncrementalOrderReplayAndScopePrecedence(t *testing.T) {
 	apply(false)
 	apply(false)
 	check("waitProcess", "waitPurchase", 1)
+	if got, err := Orders(db, ac, "黑色,XXL", 1, 20, "waitProcess", "waitPurchase"); err != nil || got["total"] != 1 {
+		t.Fatalf("translated variant missing from incremental order: %v %v", got, err)
+	}
+	event.Translations = nil
 	var childNumber string
 	if err := db.QueryRow("SELECT order_number FROM orders WHERE account_id=? AND external_order_id='mergedOrder'", ac).Scan(&childNumber); err != nil || childNumber != "childNumber" {
 		t.Fatalf("merged order index: %q: %v", childNumber, err)

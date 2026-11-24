@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {firstMilePurchases} from './first-mile.mjs';
+import {firstMilePurchases,firstMilePaused} from './first-mile.mjs';
 
 test('refreshes eligible 1688 purchase records only and honors a signed copy', () => {
   function purchase(id, status, overrides = {}) {
@@ -30,6 +30,11 @@ test('uses hourly default and reads current account settings', async () => {
     assert.deepEqual(await readFirstMileSettings(dir), {enabled:true,intervalMinutes:60});
     await writeFile(join(dir,'first-mile-settings.json'), '{"enabled":false,"intervalMinutes":25}');
     assert.deepEqual(await readFirstMileSettings(dir), {enabled:false,intervalMinutes:25});
+    const paused = {enabled:true,intervalMinutes:60,pauseStart:'01:00',pauseEnd:'08:00'};
+    await writeFile(join(dir,'first-mile-settings.json'), JSON.stringify(paused));
+    assert.deepEqual(await readFirstMileSettings(dir), paused);
+    await writeFile(join(dir,'first-mile-settings.json'), JSON.stringify({...paused,pauseEnd:''}));
+    await assert.rejects(readFirstMileSettings(dir), /停跑时段无效/);
     await writeFile(join(dir,'first-mile-settings.json'), '{"enabled":true,"intervalMinutes":0}');
     await assert.rejects(readFirstMileSettings(dir), /设置无效/);
   } finally {
@@ -131,4 +136,12 @@ test('manual start bypasses the disabled schedule and refuses concurrent rounds'
     scheduler.stop();
     await rm(dir,{recursive:true,force:true});
   }
+});
+
+test('Beijing pause windows allow the end minute and support crossing midnight',()=>{
+  const window={pauseStart:'01:00',pauseEnd:'08:00'};
+  assert.equal(firstMilePaused(window,Date.parse('2026-11-22T16:59:59Z')),false);
+  assert.equal(firstMilePaused(window,Date.parse('2026-11-22T17:00:00Z')),true);
+  assert.equal(firstMilePaused(window,Date.parse('2026-11-23T00:00:00Z')),false);
+  assert.equal(firstMilePaused({...window,pauseStart:'23:00'},Date.parse('2026-11-22T18:00:00Z')),true);
 });

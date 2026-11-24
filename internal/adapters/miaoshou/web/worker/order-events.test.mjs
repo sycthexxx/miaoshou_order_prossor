@@ -5,6 +5,7 @@ import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {orderTips,socketTips,lookupOrderPackages,attachOrderEvents} from './order-events.mjs';
+import {translationPath} from './archive.mjs';
 
 const base='https://erp.91miaoshou.com';
 const orderNumber='587279992876074977';
@@ -31,7 +32,15 @@ function mockPage(makeResult) {
   p.on('response',listener);
  });
  p.calls=[];
- p.evaluate=async(_, {data,url})=>{
+ p.evaluate=async(_, {data,ids,url})=>{
+  if(url===translationPath.slice(4)){
+   const form = new URLSearchParams(ids.map((id,i)=>[`opOrderPackageIds[${i}]`,id]));
+   const req={method:()=>'POST',url:()=>base+'/api'+url,postData:()=>form.toString()};
+   const packages = ids.map(opOrderPackageId=>({opOrderPackageId,items:[{opOrderItemId:'i',skuSubCnName:'黑色,XXL'}]}));
+   p.emit('response',{url:req.url,request:()=>req,text:async()=>JSON.stringify({result:'success',packageList:packages}),ok:()=>true});
+   p.calls.push({opOrderPackageIds:ids});
+   return;
+  }
   const req={method:()=>'POST',url:()=>base+'/api'+url,postData:()=>new URLSearchParams(data).toString(),frame:()=>({page:()=>p})};
   const body=makeResult(data.page);
   p.calls.push(data);
@@ -82,8 +91,10 @@ test('persists pending events, resumes on browser reopen, deduplicates HTTP and 
   const files=await readdir(inbox);
   assert.equal(files.length,1);const event=JSON.parse(await readFile(path.join(inbox,files[0]),'utf8'));
   assert.equal(event.orderNumber,orderNumber);assert.equal(event.packages[0].platformOrderSn,orderNumber);
+  assert.equal(event.translations[0].items[0].skuSubCnName,'黑色,XXL');
   await send('/api/order/purchase/checkRsyncOrderTipMsg',{orderTipMsgList:[tip]});
   await monitor.stop();
-  assert.equal(p.calls.length,1);
+  assert.equal(p.calls.length,2);
+  assert.deepEqual(p.calls[1],{opOrderPackageIds:['1']});
  } finally {await monitor.stop();await rm(dir,{recursive:true,force:true})}
 });

@@ -18,20 +18,18 @@ func supplierRoutes(mux *http.ServeMux, db *sql.DB, cache *procurementCache, not
 		var in struct {
 			ProductID string `json:"productId"`
 			Name      string `json:"name"`
-			ChatURL   string `json:"chatUrl"`
 		}
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil {
 			send(w, 400, map[string]string{"error": "请求格式错误"})
 			return
 		}
-		result, e := store.CaptureSupplier(db, currentUser(r).ID, id, in.ProductID, in.Name, in.ChatURL)
+		result, e := store.CaptureSupplier(db, currentUser(r).ID, id, in.ProductID, in.Name)
 		if e != nil {
 			send(w, http.StatusBadRequest, map[string]string{"error": e.Error()})
 			return
 		}
 		changed := result["assigned"].(int64)+result["updated"].(int64) > 0
-		// A chat-only capture changes the shipped summary even when the supplier mapping is unchanged.
-		if notifications != nil && (changed || in.ChatURL != "") {
+		if notifications != nil && changed {
 			notifications.publishOrderData(id)
 		}
 		if changed && cache != nil {
