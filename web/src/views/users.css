@@ -9,3 +9,14 @@
 .user-management dialog .check input {width:auto;min-width:0;margin:0}
 .user-management dialog fieldset {min-width:0;border:1px solid #d6e2e5;border-radius:8px;padding:10px;display:grid;gap:8px}
 .user-management dialog footer {justify-content:flex-end}
+.shop-alias-form {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0}
+.shop-alias-form input {width:min(100%,220px)}
+.user-management dialog .role-permissions {grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+
+.user-management dialog.role-editor {width:min(560px,92vw)}
+
+.user-management dialog .permission-option {align-items:flex-start;overflow-wrap:anywhere}
+.user-management dialog .permission-option input {margin-top:.2em;flex:none}
+.user-management dialog .permission-option small {display:block;color:var(--muted);margin-top:3px}
+.user-management dialog .permission-wide,.user-management dialog .permission-admin {grid-column:1/-1}
+.user-management dialog .permission-admin {margin:0;color:var(--muted);font-size:13px}

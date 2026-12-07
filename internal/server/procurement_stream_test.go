@@ -40,26 +40,28 @@ func TestCaptureRebuildsWholeSnapshotsOnlyOnChange(t *testing.T) {
 	}
 	loads := 0
 	fail := false
-	cache := &procurementCache{load: func(a string, g bool) (map[string]any, error) {
+	cache := &procurementCache{load: func(key procurementCacheKey) (map[string]any, error) {
+		a, g := key.account, key.gifts
 		loads++
-		if fail {
+		if fail && !g {
 			return nil, errors.New("private SQL failure")
 		}
 		var name string
 		db.QueryRow(`SELECT s.name FROM source_suppliers m JOIN suppliers s ON s.id=m.supplier_id WHERE m.account_id=?`, a).Scan(&name)
 		return map[string]any{"groups": []map[string]any{{"supplierName": name}}, "quantity": int64(7), "packages": 2, "gifts": g}, nil
 	}}
-	plain, stop, _ := cache.subscribe(account, false)
+	plain, stop, _ := cache.subscribe(procurementCacheKey{account: account})
 	defer stop()
-	gift, stopGift, _ := cache.subscribe(account, true)
+	gift, stopGift, _ := cache.subscribe(procurementCacheKey{account: account, gifts: true})
 	defer stopGift()
-	foreign, stopForeign, _ := cache.subscribe(other, false)
+	foreign, stopForeign, _ := cache.subscribe(procurementCacheKey{account: other})
 	defer stopForeign()
 	old := takeSnapshot(t, plain)
 	takeSnapshot(t, gift)
 	takeSnapshot(t, foreign)
 	mux := http.NewServeMux()
-	supplierRoutes(mux, db, cache, nil)
+	notices := &orderEventNotifications{}
+	supplierRoutes(mux, db, cache, notices)
 	capture := func(name string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/api/accounts/"+account+"/source-supplier/capture", strings.NewReader(`{"productId":"100","name":"`+name+`"}`))
 		w := httptest.NewRecorder()
@@ -97,6 +99,36 @@ func TestCaptureRebuildsWholeSnapshotsOnlyOnChange(t *testing.T) {
 	}
 	takeSnapshot(t, plain)
 	takeSnapshot(t, gift)
+	unassign := func(product string) *httptest.ResponseRecorder {
+		body := strings.NewReader(`{"source":"1688","productId":"` + product + `","supplierId":0}`)
+		r := httptest.NewRequest("PUT", "/api/accounts/"+account+"/source-supplier", body)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	prevRevision, _, _ := notices.revisions(account)
+	if w := unassign("100"); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	for _, ch := range []<-chan map[string]any{plain, gift} {
+		if d := takeSnapshot(t, ch); d["groups"].([]map[string]any)[0]["supplierName"] != "" {
+			t.Fatal("manual removal left old supplier", d)
+		}
+	}
+	revision, sales, _ := notices.revisions(account)
+	if revision == prevRevision || sales != "" {
+		t.Fatal("incorrect revisions after supplier change", revision, sales)
+	}
+	before = loads
+	if w := unassign("100"); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w := unassign("unknown"); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	if current, _, _ := notices.revisions(account); current != revision || before != loads {
+		t.Fatal("unchanged or rejected association refreshed views")
+	}
 	fail = true
 	w = capture("厂家C")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"cacheRefreshed":false`) || strings.Contains(w.Body.String(), "private SQL") {
@@ -107,12 +139,25 @@ func TestCaptureRebuildsWholeSnapshotsOnlyOnChange(t *testing.T) {
 	if name != "厂家C" {
 		t.Fatal("association was not committed", name)
 	}
+	// A manual change with no subsequent archive or order event must still
+	// reach the client on the next background pass. Only plain failed.
+	if w = unassign("100"); w.Code != 200 || !strings.Contains(w.Body.String(), `"cacheRefreshed":false`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	takeSnapshot(t, gift)
+	before, fail = loads, false
+	if err := replaySyncedOrders(db, t.TempDir(), cache, notices, &store.ArchivePoller{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := takeSnapshot(t, plain); loads != before+1 || d["groups"].([]map[string]any)[0]["supplierName"] != "" {
+		t.Fatal("background retry missed the mapping or reloaded healthy scopes", loads-before, d)
+	}
 }
 func TestSnapshotQueuesCoalesceAndRevisionsIncrease(t *testing.T) {
-	cache := &procurementCache{load: func(a string, g bool) (map[string]any, error) {
-		return map[string]any{"groups": []any{}, "gifts": g}, nil
+	cache := &procurementCache{load: func(key procurementCacheKey) (map[string]any, error) {
+		return map[string]any{"groups": []any{}, "gifts": key.gifts}, nil
 	}}
-	ch, stop, err := cache.subscribe("1", false)
+	ch, stop, err := cache.subscribe(procurementCacheKey{account: "1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,14 +168,14 @@ func TestSnapshotQueuesCoalesceAndRevisionsIncrease(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := cache.get("1", false, true); err != nil {
+			if _, err := cache.get(procurementCacheKey{account: "1"}, true); err != nil {
 				t.Error(err)
 			}
 		}()
 	}
 	wg.Wait()
 	last := takeSnapshot(t, ch)
-	current, _ := cache.get("1", false, false)
+	current, _ := cache.get(procurementCacheKey{account: "1"}, false)
 	if last["revision"] != current["revision"] || last["revision"].(int64) <= first["revision"].(int64) {
 		t.Fatal(last, current)
 	}
@@ -147,7 +192,7 @@ func TestProcurementWebSocketAuthenticationAndCompleteSnapshot(t *testing.T) {
 	}
 	defer db.Close()
 	account, _ := store.Create(db, "a")
-	cache := &procurementCache{load: func(string, bool) (map[string]any, error) {
+	cache := &procurementCache{load: func(procurementCacheKey) (map[string]any, error) {
 		return map[string]any{"groups": []any{}, "quantity": 9, "packages": 3}, nil
 	}}
 	auth := &authentication{db: db, sessions: map[string]loginSession{}}
@@ -170,7 +215,8 @@ func TestProcurementWebSocketAuthenticationAndCompleteSnapshot(t *testing.T) {
 	}
 	cookie := login.Cookies()[0]
 	login.Body.Close()
-	if _, err = db.Exec(`INSERT INTO app_users(username,password) VALUES('restricted','test-only')`); err != nil {
+	role := testEmployeeRole(t, db, "procurement")
+	if _, err = db.Exec(`INSERT INTO app_users(username,password,role_id) VALUES('restricted','test-only',?)`, role); err != nil {
 		t.Fatal(err)
 	}
 	staffLogin, err := http.Post(server.URL+"/api/login", "application/json", strings.NewReader(`{"username":"restricted","password":"test-only"}`))
@@ -208,7 +254,7 @@ func TestProcurementWebSocketAuthenticationAndCompleteSnapshot(t *testing.T) {
 	auth.mu.Lock()
 	auth.sessions = map[string]loginSession{}
 	auth.mu.Unlock()
-	cache.get(account, true, true)
+	cache.get(procurementCacheKey{account: account, gifts: true}, true)
 	if _, _, err = conn.Read(ctx); err == nil {
 		t.Fatal("revoked session received snapshot")
 	}

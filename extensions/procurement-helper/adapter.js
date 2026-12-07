@@ -4,8 +4,14 @@
  const sizeRowSelector='.expand-view-item';
  const sizeLabel=/^(?:\d{0,2}X{0,5}[SML]|均码|大码|小码|加大码|\d{2,3}(?:码|cm)?)(?:\s*(?:【[^】]+】|\[[^\]]+\]|（[^）]+）|\([^)]+\)))*$/i;
  function visible(el){return !!el&&el.isConnected&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden'}
+ function quantityFields(root){
+  // A spinbutton wrapping a visible input represents the same quantity control.
+  return [...root.querySelectorAll(inputSelector)].filter(el=>
+   visible(el)&&(el.matches('input')||![...el.querySelectorAll(inputSelector)].some(visible))
+  );
+ }
  function value(el){return quantity(el.matches('input')?el.value:el.getAttribute('aria-valuenow')??el.textContent)}
- function labels(el){return new Set([...el.querySelectorAll('*')].filter(x=>!x.children.length&&!x.matches('input,script,style')).map(x=>normalize(x.textContent)).filter(x=>x&&x.length<100))}
+ function labels(el){return new Set([...el.querySelectorAll('*')].filter(x=>!x.children.length&&!x.matches('input,script,style')&&visible(x)).map(x=>normalize(x.textContent)).filter(x=>x&&x.length<100))}
  function besideInput(label,input){
   const a=label.getBoundingClientRect(),b=input.getBoundingClientRect();
   return a.right<=b.left&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top);
@@ -21,11 +27,12 @@
  }
  function selected(el){return el.getAttribute('aria-selected')==='true'||el.getAttribute('aria-pressed')==='true'||el.getAttribute('data-state')==='checked'||/(^|[\s_-])(selected|active|checked)([\s_-]|$)/i.test(el.className||'')}
  function activeLabels(doc){const out=new Set();for(const el of doc.querySelectorAll('[aria-selected=true],[aria-pressed=true],[data-state=checked],[class*=selected],[class*=active],[class*=checked]')){if(!visible(el)||!selected(el))continue;for(const x of labels(el))out.add(x);const text=normalize(el.textContent);if(text.length<100)out.add(text)}return out}
- function rowFor(input,wanted){let el=input.closest(sizeRowSelector)||input.parentElement;for(let i=0;el&&i<6;i++,el=el.parentElement){const fields=[...el.querySelectorAll(inputSelector)].filter(visible);if(fields.length>1)return null;const names=labels(el);
+ function rowFor(input,wanted){let el=input.closest(sizeRowSelector)||input.parentElement;for(let i=0;el&&i<6;i++,el=el.parentElement){const fields=quantityFields(el);if(fields.length>1)return null;const names=labels(el);
   if(!wanted.every(t=>names.has(t))){
    const size=sizeControl(el,input);if(size)names.add(normalize(size.textContent));
   }
-  if(wanted.some(t=>names.has(t)))return {el,names}
+  if(wanted.some(t=>names.has(t)))return {el,names};
+  if(el.matches(sizeRowSelector))return null;
  }return null}
  function inspect(input,spec,active,identityOnly=false){const wanted=tokens(spec);if(!wanted.length||!visible(input))return null;const row=rowFor(input,wanted);if(!row)return null;
  // Every specification component must be present as an exact row label or
@@ -34,7 +41,7 @@
  const n=value(input);return n===null&&!identityOnly?null:{input,quantity:n};
  }
  function scanMatches(doc,variants,bindings={},identityOnly=false){
- const active=activeLabels(doc),inputs=[...doc.querySelectorAll(inputSelector)].filter(visible),results=new Map(),owners=new Map();
+ const active=activeLabels(doc),inputs=quantityFields(doc),results=new Map(),owners=new Map();
  for(const v of variants){const binding=bindings[v.spec],spec=binding?.parts||binding?.alias||v.spec;const candidates=inputs.map(el=>inspect(el,spec,active,identityOnly)).filter(Boolean);
   if(candidates.length===1){const hit=candidates[0];results.set(v.spec,hit);const prior=owners.get(hit.input)||[];prior.push(v.spec);owners.set(hit.input,prior)}
  }
@@ -44,6 +51,7 @@
  }
  function scan(doc,variants,bindings={}){const results=scanMatches(doc,variants,bindings);return new Map(variants.map(v=>[v.spec,results.get(v.spec)?.quantity??null]))}
  async function fillSkuQuantity(doc,variants,bindings,spec,amount,isCurrent=()=>true){
+  if(!Number.isSafeInteger(amount)||amount<=0)throw Error('采购需求数量无效，无法填写。');
   if(!isCurrent())throw Error('商品或规格映射已变化，请重新点击填入。');
   const binding=bindings[spec],color=tokens(binding?.parts||binding?.alias||spec)[0];
   let hit=scanMatches(doc,variants,bindings,true).get(spec);
@@ -54,14 +62,20 @@
   }
   if(!isCurrent())throw Error('商品或规格映射已变化，请重新点击填入。');
   const input=hit?.input;
-  if(!input)throw Error('请先在 1688 选中映射的颜色或规格，确保数量框可见。');
-  if(!input.matches('input')||input.disabled||input.readOnly||input.getAttribute('aria-disabled')==='true'){
+  if(!input){
+   if(activeLabels(doc).has(color))throw Error('已选中映射颜色，但未能确认唯一的尺码数量框。');
+   throw Error('请先在 1688 选中映射的颜色或规格，确保数量框可见。');
+  }
+  const controls=[input,input.parentElement?.closest('[role=spinbutton]')].filter(Boolean);
+  if(!input.matches('input')||input.disabled||input.readOnly||controls.some(el=>el.getAttribute('aria-disabled')==='true'||el.getAttribute('aria-readonly')==='true')){
    throw Error('该规格的数量框无法填写，请在 1688 手动选择。');
   }
   if(hit.quantity===amount)return;
-  const min=quantity(input.getAttribute('min')||input.getAttribute('aria-valuemin'));
-  const max=quantity(input.getAttribute('max')||input.getAttribute('aria-valuemax'));
-  if((min!==null&&amount<min)||(max!==null&&amount>max))throw Error('需求数量超出 1688 允许的范围。');
+  for(const el of controls){
+   const min=quantity(el.getAttribute('min')||el.getAttribute('aria-valuemin'));
+   const max=quantity(el.getAttribute('max')||el.getAttribute('aria-valuemax'));
+   if((min!==null&&amount<min)||(max!==null&&amount>max))throw Error('需求数量超出 1688 允许的范围。');
+  }
   const view=input.ownerDocument.defaultView;
   const setValue=Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype,'value').set;
   input.focus({preventScroll:true});
@@ -94,18 +108,24 @@
    }
    await new Promise(resolve=>setTimeout(resolve,80));
   }
-  throw Error('1688 未切换到映射的规格，数量未填写。');
+  if(seenColor)throw Error('已选中映射颜色，但未能确认唯一的尺码数量框。');
+  throw Error('未能确认 1688 已选中映射的颜色，数量未填写。');
  }
  function quantityControl(target){
   if(!target)return null;
-  const direct=target.closest?.('input,[role=spinbutton]');if(direct)return direct;
+  const direct=target.closest?.('input,[role=spinbutton]');
+  if(direct){
+   if(direct.matches('input'))return direct;
+   const fields=quantityFields(direct);
+   return fields.length>1?null:fields[0]||direct;
+  }
   // A color button is not a quantity action. Only +/- controls are considered.
   const button=target.closest?.('button,[role=button]')||target.closest?.('svg')?.parentElement||target;
   const text=String(button.textContent||'').trim(),aria=button.getAttribute?.('aria-label')||'';
   const iconButton=!text&&(button.tagName==='BUTTON'||button.getAttribute?.('role')==='button'||button.querySelector?.('svg'));
   if(!iconButton&&!/^[+＋−–—－-]$/.test(text)&&!/^(增加|减少|加|减|increment|decrement)(数量)?$/i.test(aria))return null;
   let parent=button.parentElement;
-  for(let i=0;parent&&i<5;i++,parent=parent.parentElement){const fields=[...parent.querySelectorAll(inputSelector)].filter(visible);if(fields.length>1)return null;if(fields.length===1)return fields[0]}
+  for(let i=0;parent&&i<5;i++,parent=parent.parentElement){const fields=quantityFields(parent);if(fields.length>1)return null;if(fields.length===1)return fields[0]}
   return null;
  }
  function operatedSpec(doc,target,variants,bindings={}){
@@ -163,12 +183,12 @@
    }
   }
   const rowColors=new Set();
-  for(const input of doc.querySelectorAll(inputSelector)){
-   if(!visible(input))continue;let parent=input.closest(sizeRowSelector)||input.parentElement;
+  for(const input of quantityFields(doc)){
+   let parent=input.closest(sizeRowSelector)||input.parentElement;
    for(let depth=0;parent&&depth<6;depth++,parent=parent.parentElement){
-    if([...parent.querySelectorAll(inputSelector)].filter(visible).length>1)break;
+    if(quantityFields(parent).length>1)break;
     let control=sizeControl(parent,input);
-    const spinbutton=input.getAttribute('role')==='spinbutton'||input.getAttribute('type')==='number';
+    const spinbutton=input.closest('[role=spinbutton]')||input.getAttribute('type')==='number';
     if(!control&&spinbutton){
      // Some single-layer layouts put the option and its quantity in the same row
      // without the expand-view classes or a conventional size label.

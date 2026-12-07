@@ -20,8 +20,12 @@ func serveAccountStream[T any](w http.ResponseWriter, r *http.Request, auth *aut
 		if user.IsAdmin {
 			return store.Exists(auth.db, account)
 		}
-		return auth.allowed(r, r.Pattern, account, user.ID)
+		return auth.allowed(r, r.Pattern, account, user)
 	}
+	serveStream(w, r, permitted, updates, push)
+}
+
+func serveStream[T any](w http.ResponseWriter, r *http.Request, permitted func() bool, updates <-chan T, push func(T, func(any) error) error) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"localhost:5173", "127.0.0.1:5173"}})
 	if err != nil {
 		return

@@ -29,20 +29,33 @@ func sourceStatusRoutes(mux *http.ServeMux, db *sql.DB, cache *procurementCache)
 		}
 		send(w, 200, map[string]any{"sourceStatus": status})
 	})
-	mux.HandleFunc("PUT /api/accounts/{id}/source-status/{offerId}", func(w http.ResponseWriter, r *http.Request) {
+	update := func(w http.ResponseWriter, r *http.Request) {
 		account := r.PathValue("id")
 		if !store.Exists(db, account) {
 			send(w, 404, map[string]string{"error": "账户不存在"})
 			return
 		}
-		var in store.SourceStatusInput
+		var in struct {
+			store.SourceStatusInput
+			SourceKey string `json:"sourceKey,omitempty"`
+		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&in) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 			send(w, 400, map[string]string{"error": "货源状态格式不正确"})
 			return
 		}
-		result, err := store.SetSourceStatus(db, account, r.PathValue("offerId"), in)
+		var result store.SourceStatusResult
+		var err error
+		if offer := r.PathValue("offerId"); offer != "" {
+			if in.SourceKey != "" {
+				failure(w, store.ErrSourceStatusInput)
+				return
+			}
+			result, err = store.SetSourceStatus(db, account, offer, in.SourceStatusInput)
+		} else {
+			result, err = store.SetProcurementSourceStatus(db, account, in.SourceKey, in.SourceStatusInput)
+		}
 		if err != nil {
 			failure(w, err)
 			return
@@ -52,9 +65,11 @@ func sourceStatusRoutes(mux *http.ServeMux, db *sql.DB, cache *procurementCache)
 			response["cacheRefreshed"] = true
 			if err := cache.refreshAccount(account); err != nil {
 				response["cacheRefreshed"] = false
-				response["cacheRefreshError"] = "货源状态已保存，但采购汇总更新失败，请手动刷新采购汇总"
+				response["cacheRefreshError"] = "货源状态已保存，采购汇总将自动重试更新"
 			}
 		}
 		send(w, 200, response)
-	})
+	}
+	mux.HandleFunc("PUT /api/accounts/{id}/source-status/{offerId}", update)
+	mux.HandleFunc("PUT /api/accounts/{id}/procurement/source-status", update)
 }

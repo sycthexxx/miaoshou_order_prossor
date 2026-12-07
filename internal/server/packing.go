@@ -57,7 +57,7 @@ func (g *browserGateway) submitPacking(ctx context.Context, id string, in packin
 		return packing.Result{}, errPackingBusy
 	}
 	defer gate.Unlock()
-	if gate.desktop {
+	if gate.desktopBusy() {
 		return packing.Result{}, errPackingBusy
 	}
 	repo := store.PackingRepository{DB: g.db}

@@ -14,7 +14,8 @@ export default {
   let revision=0,timer,checking=false;
   const channel='order-workbench-session-changed';
   function setUser(next){
-   if(next?.id===user.value?.id&&next?.isAdmin===user.value?.isAdmin&&next?.username===user.value?.username)return;
+   if(next?.id===user.value?.id&&next?.isAdmin===user.value?.isAdmin&&next?.username===user.value?.username&&
+      next?.roleId===user.value?.roleId&&JSON.stringify(next?.permissions)===JSON.stringify(user.value?.permissions))return;
    revision++;
    user.value=next;
    password.value='';

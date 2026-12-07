@@ -9,7 +9,10 @@ export async function readJob(root,id){
 export function jobWriter(root,id){
  let pending=Promise.resolve(),last='';
  return job=>{const body=JSON.stringify(job);if(!body||body===last)return pending;last=body;
-  pending=pending.catch(()=>{}).then(async()=>{const dir=path.join(root,'runtime',id);await mkdir(dir,{recursive:true,mode:0o700});const file=path.join(dir,'sync.json');await writeFile(file+'.tmp',body,{mode:0o600});await rename(file+'.tmp',file)});
+  pending=pending.catch(()=>{}).then(async()=>{const dir=path.join(root,'runtime',id);await mkdir(dir,{recursive:true,mode:0o700});const file=path.join(dir,'sync.json');await writeFile(file+'.tmp',body,{mode:0o600});await rename(file+'.tmp',file)}).catch(err=>{
+   if(last===body)last='';
+   throw err;
+  });
   return pending;
  };
 }

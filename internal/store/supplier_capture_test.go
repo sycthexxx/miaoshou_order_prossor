@@ -35,7 +35,7 @@ func captureProduct(t *testing.T, db *sql.DB, account, product string, sites ...
 	if e != nil {
 		t.Fatal(e)
 	}
-	e = saveProduct(tx, account, "2026-11-16T12:00:00Z", "fixture", object{"platform": "tiktok", "shopId": "shop", "platformItemId": product, "sourceList": sources})
+	_, e = saveProduct(tx, account, "2026-11-16T12:00:00Z", "fixture", object{"platform": "tiktok", "shopId": "shop", "platformItemId": product, "sourceList": sources})
 	if e != nil {
 		tx.Rollback()
 		t.Fatal(e)
@@ -130,7 +130,7 @@ func TestCaptureSupplierMixedSitesUpdatesDifferentNames(t *testing.T) {
 		product, site string
 		id            int64
 	}{{"100", "", manual}, {"100", "keep", existing}, {"200", "", manual}} {
-		if e = AssignSupplier(db, 1, account, "1688", assignment.site, assignment.product, assignment.id); e != nil {
+		if _, e = AssignSupplier(db, 1, account, "1688", assignment.site, assignment.product, assignment.id); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -184,7 +184,7 @@ func TestCaptureSupplierLegacyWhitespaceNameReuse(t *testing.T) {
 		t.Fatal(e)
 	}
 	id, _ := res.LastInsertId()
-	if e = AssignSupplier(db, 1, account, "1688", "", "100", id); e != nil {
+	if _, e = AssignSupplier(db, 1, account, "1688", "", "100", id); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = db.Exec("UPDATE source_suppliers SET updated_at='before'"); e != nil {

@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
 import '../../extensions/procurement-helper/core.js';
 import '../../extensions/procurement-helper/adapter.js';
 // Minimal DOM fixture for deterministic matching tests. It does not emulate a
@@ -20,6 +21,51 @@ globalThis.getComputedStyle=()=>({visibility:'visible'});
 const makeRow=(size,n,id)=>new Element('div','',{},[new Element('span',size),new Element('span','库存897套'),new Element('input','',{value:String(n),id})]);
 function fixture(){const black=new Element('button','黑色',{class:'sku-item selected'}),red=new Element('button','酒红色',{class:'sku-item'}),row=makeRow('M',1,'m'),doc=new Element('div','',{},[black,red,row]);return {black,red,row,doc,input:row.children[2]}}
 const {scan}=OPProcurementDOM;
+test('a spinbutton wrapper and its native input are one SKU quantity field',async t=>{
+ const browser=await chromium.launch();
+ t.after(()=>browser.close());
+ const page=await browser.newPage();
+ await page.setContent(`
+  <section><span>颜色</span><button aria-pressed="true">黑色</button></section>
+  <section><span>尺码</span><div class="expand-view-item">
+   <span class="item-label">XL</span>
+   <span role="spinbutton" aria-valuemax="5"><button>−</button><input value="0"><button>+</button></span>
+  </div></section>
+ `);
+ for(const file of ['core.js','adapter.js'])await page.addScriptTag({path:'extensions/procurement-helper/'+file});
+ const result=await page.evaluate(async()=>{
+  const {pageOptions,skuOptionAt,scan,fillSkuQuantity,operatedSpec}=OPProcurementDOM;
+  const spec='Negro, XL',variants=[{spec}],bindings={[spec]:{parts:['黑色','XL']}};
+  const input=document.querySelector('input'),stepper=input.parentElement,plus=stepper.lastElementChild;
+  const read=()=>scan(document,variants,bindings).get(spec);
+  const fill=async amount=>{
+   try{await fillSkuQuantity(document,variants,bindings,spec,amount);return 'ok'}catch(error){return error.message}
+  };
+  const options=pageOptions(document),mapped=skuOptionAt(document,document.querySelector('.item-label'));
+  const initial=read(),filled=await fill(1),written=read();
+  const operated=[input,plus,stepper].map(el=>operatedSpec(document,el,variants,bindings));
+  const exceeds=await fill(6);
+  stepper.setAttribute('aria-disabled','true');
+  const disabled=await fill(2);
+  stepper.removeAttribute('aria-disabled');
+  const extra=input.cloneNode();
+  stepper.append(extra);
+  const ambiguous=[read(),await fill(3),input.value,extra.value,operatedSpec(document,plus,variants,bindings)];
+  extra.remove();input.remove();
+  stepper.setAttribute('aria-valuenow','4');
+  const standalone=[read(),await fill(2)];
+  return {options,mapped,initial,filled,written,operated,exceeds,disabled,ambiguous,standalone};
+ });
+ assert.deepEqual(result.options.sizes,[{label:'XL'}]);
+ assert.deepEqual(result.mapped,{kind:'size',label:'XL',color:'黑色',hasColors:true});
+ assert.deepEqual([result.initial,result.filled,result.written],[0,'ok',1]);
+ assert.deepEqual(result.operated,['Negro, XL','Negro, XL','Negro, XL']);
+ assert.match(result.exceeds,/超出/);
+ assert.match(result.disabled,/无法填写/);
+ assert.equal(result.ambiguous[0],null);assert.match(result.ambiguous[1],/唯一/);
+ assert.deepEqual(result.ambiguous.slice(2),['1','1',null]);
+ assert.equal(result.standalone[0],4);assert.match(result.standalone[1],/无法填写/);
+});
 test('selected color plus exact size; changed quantity and color recompute',()=>{
  const f=fixture(),variants=[{spec:'黑色,M'},{spec:'酒红色,M'},{spec:'黑色,S'}];
  assert.deepEqual([...scan(f.doc,variants)],[['黑色,M',1],['酒红色,M',null],['黑色,S',null]]);

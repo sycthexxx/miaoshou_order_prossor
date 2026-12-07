@@ -9,6 +9,16 @@ import (
 )
 
 func supplierRoutes(mux *http.ServeMux, db *sql.DB, cache *procurementCache, notifications *orderEventNotifications) {
+	updateMapping := func(account string, result map[string]any) {
+		notifications.publishChanges(account, store.OrderViewsChanged)
+		if cache != nil {
+			err := cache.refreshAccount(account)
+			result["cacheRefreshed"] = err == nil
+			if err != nil {
+				result["cacheRefreshError"] = "厂家关联已保存，采购汇总将自动重试更新"
+			}
+		}
+	}
 	mux.HandleFunc("POST /api/accounts/{id}/source-supplier/capture", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !store.Exists(db, id) {
@@ -29,17 +39,8 @@ func supplierRoutes(mux *http.ServeMux, db *sql.DB, cache *procurementCache, not
 			return
 		}
 		changed := result["assigned"].(int64)+result["updated"].(int64) > 0
-		if notifications != nil && changed {
-			notifications.publishOrderData(id)
-		}
-		if changed && cache != nil {
-			result["cacheRefreshed"] = true
-			if err := cache.refreshAccount(id); err != nil {
-				// Association committed successfully; a retry would not fix a
-				// failed summary query, so preserve the successful result.
-				result["cacheRefreshed"] = false
-				result["cacheRefreshError"] = "厂家关联已保存，但采购汇总更新失败，请手动刷新采购汇总"
-			}
+		if changed {
+			updateMapping(id, result)
 		}
 		send(w, 200, result)
 	})
@@ -49,7 +50,7 @@ func supplierRoutes(mux *http.ServeMux, db *sql.DB, cache *procurementCache, not
 			send(w, 404, map[string]string{"error": "账户不存在"})
 			return
 		}
-		d, e := store.Suppliers(db, id)
+		d, e := store.SuppliersForUser(db, id, shopScopeUser(r))
 		if e != nil {
 			send(w, 500, map[string]string{"error": "卖家读取失败"})
 			return
@@ -72,7 +73,8 @@ func supplierRoutes(mux *http.ServeMux, db *sql.DB, cache *procurementCache, not
 			send(w, 400, map[string]string{"error": "请求格式错误"})
 			return
 		}
-		if e := store.AssignSupplier(db, currentUser(r).ID, id, in.Source, in.Site, in.Product, in.Supplier); e != nil {
+		changed, e := store.AssignSupplier(db, currentUser(r).ID, id, in.Source, in.Site, in.Product, in.Supplier)
+		if e != nil {
 			status := http.StatusBadRequest
 			if errors.Is(e, store.ErrSupplierBusy) {
 				status = http.StatusConflict
@@ -80,6 +82,10 @@ func supplierRoutes(mux *http.ServeMux, db *sql.DB, cache *procurementCache, not
 			send(w, status, map[string]string{"error": e.Error()})
 			return
 		}
-		send(w, 200, map[string]bool{"ok": true})
+		result := map[string]any{"ok": true}
+		if changed {
+			updateMapping(id, result)
+		}
+		send(w, 200, result)
 	})
 }

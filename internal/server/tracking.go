@@ -118,8 +118,8 @@ func registerTrackingRules(mux *http.ServeMux, db *sql.DB) {
 		send(w, 200, rules)
 	})
 	mux.HandleFunc("PUT "+route, func(w http.ResponseWriter, r *http.Request) {
-		if !currentUser(r).IsAdmin {
-			send(w, 403, map[string]string{"error": "只有管理员可以修改物流判定规则"})
+		if !currentUser(r).has("first-mile") {
+			send(w, 403, map[string]string{"error": "当前用户无权限修改物流判定规则"})
 			return
 		}
 		var input []store.TrackingRule

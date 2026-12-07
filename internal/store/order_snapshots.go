@@ -13,11 +13,15 @@ func migrateOrderSnapshots(db *sql.DB) error {
 	return err
 }
 
-func saveOrderScope(tx *sql.Tx, account, scope, at string, files, ids []string) error {
+func saveOrderScope(tx *sql.Tx, account, scope, at string, files, ids []string) (bool, error) {
 	f, _ := json.Marshal(files)
 	b, _ := json.Marshal(ids)
-	_, err := tx.Exec(`INSERT INTO order_scope_snapshots(account_id,scope,captured_at,source_files,package_ids) VALUES(?,?,?,?,?) ON CONFLICT(account_id,scope) DO UPDATE SET captured_at=excluded.captured_at,source_files=excluded.source_files,package_ids=excluded.package_ids WHERE excluded.captured_at>order_scope_snapshots.captured_at`, account, scope, at, string(f), string(b))
-	return err
+	result, err := tx.Exec(`INSERT INTO order_scope_snapshots(account_id,scope,captured_at,source_files,package_ids) VALUES(?,?,?,?,?) ON CONFLICT(account_id,scope) DO UPDATE SET captured_at=excluded.captured_at,source_files=excluded.source_files,package_ids=excluded.package_ids WHERE excluded.captured_at>order_scope_snapshots.captured_at`, account, scope, at, string(f), string(b))
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n != 0, err
 }
 
 type orderScopes = orders.Scopes

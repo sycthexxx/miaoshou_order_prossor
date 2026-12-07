@@ -33,7 +33,7 @@ func orderEventRoutes(ctx context.Context, mux *http.ServeMux, db *sql.DB, dir s
 			send(w, 400, map[string]string{"error": "消息游标无效"})
 			return
 		}
-		events, cursor, err := store.OrderEvents(db, r.PathValue("id"), after)
+		events, cursor, err := store.OrderEventsForUser(db, r.PathValue("id"), shopScopeUser(r), after)
 		if err != nil {
 			send(w, 500, map[string]string{"error": "读取订单提醒失败"})
 			return
@@ -71,13 +71,16 @@ func drainOrderEvents(ctx context.Context, db *sql.DB, dir string, cache *procur
 			return err
 		}
 		var applied []string
+		var changes store.OrderChanges
 		for _, file := range files {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			raw, err := os.ReadFile(file)
 			if err == nil {
-				err = store.ImportOrderEvent(ctx, db, account, raw)
+				var committed store.OrderChanges
+				committed, err = store.ImportOrderEventChanges(ctx, db, account, raw)
+				changes |= committed
 			}
 			if err != nil {
 				failures = append(failures, fmt.Errorf("账户 %s 文件 %s：%w", account.ID, filepath.Base(file), err))
@@ -88,12 +91,10 @@ func drainOrderEvents(ctx context.Context, db *sql.DB, dir string, cache *procur
 		if len(applied) == 0 {
 			continue
 		}
-		if notifications != nil {
-			notifications.publish(account.ID)
-		}
+		notifications.publishChanges(account.ID, changes)
 		// Keep the files until all active procurement variants have been updated.
 		// A crash between commit, broadcast, and removal can safely replay them.
-		if err := cache.refreshAccount(account.ID); err != nil {
+		if err := cache.refreshReports(account.ID, map[string]bool{account.ID: changes&store.ProcurementChanged != 0}); err != nil {
 			failures = append(failures, err)
 			continue
 		}

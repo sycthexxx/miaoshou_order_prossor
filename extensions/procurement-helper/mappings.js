@@ -48,6 +48,21 @@
    return [spec,{alias,...(exact?{parts:exact}:{})}];
   }));
  }
+ function groupDemand(variants,bindings,isMapped){
+  const targets=new Map(),bySpec=new Map();
+  for(const {spec,quantity} of variants){
+   const binding=bindings[spec];
+   // Keep picked labels intact: a slash can be part of a single 1688 option.
+   const key=JSON.stringify((binding.parts||parts(binding.alias)).map(normalize));
+   let target=targets.get(key);
+   if(!target){target={spec,quantity:0,members:[],mapped:false};targets.set(key,target)}
+   target.quantity+=quantity;
+   target.members.push(spec);
+   if(isMapped(spec))target.mapped=true;
+   bySpec.set(spec,target);
+  }
+  return {targets:[...targets.values()],bySpec};
+ }
  function apply(state,spec,alias,onlyThis=false){
   const selected=Array.isArray(alias)?alias.map(value=>value.trim()).filter(Boolean):null;
   alias=selected?selected.join(','):String(alias||'').trim();
@@ -68,5 +83,5 @@
   if(allColor&&key){delete state.colors[key];for(const name of Object.keys(state.skus))if(colorKey(name)===key)delete state.skus[name];return {scope:'color',color:key,spec}}
   delete state.skus[spec];return {scope:'sku',spec};
  }
- globalThis.OPMappings={parts,colorKey,empty,migrate,aliasFor,effective,apply,reset,equivalent};
+ globalThis.OPMappings={parts,colorKey,empty,migrate,aliasFor,effective,groupDemand,apply,reset,equivalent};
 })();

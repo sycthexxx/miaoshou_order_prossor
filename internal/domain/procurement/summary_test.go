@@ -27,7 +27,8 @@ func TestProcurementBySourceAndSpec(t *testing.T) {
 	noSource := makeOrder("7", "a", "黑色,M", "3")
 	noSource["items"].([]object)[0]["sourceList"] = []any{}
 	multi := makeOrder("8", "a", "黑色,XL", "4")
-	multi["items"].([]object)[0]["sourceList"] = []any{source, object{"source": "1688", "sourceItemId": "456"}}
+	second := object{"source": "yangkeduo", "sourceItemId": "456", "sourceItemUrl": "https://mobile.yangkeduo.com/goods.html?goods_id=456"}
+	multi["items"].([]object)[0]["sourceList"] = []any{second, source, second, object{"source": "1688", "sourceItemId": "999", "sourceItemUrl": "javascript:alert(1)"}}
 	orders := []object{a, b, c, paid, cancelled, gift, noSource, multi}
 	d := Summarize(orders, false)
 	if d["quantity"] != int64(23) || d["unresolvedQuantity"] != int64(7) || d["packages"] != 5 {
@@ -39,6 +40,20 @@ func TestProcurementBySourceAndSpec(t *testing.T) {
 	}
 	if groups[0]["quantity"] != int64(16) || len(groups[0]["products"].([]string)) != 2 {
 		t.Fatal(groups[0])
+	}
+	var ambiguous object
+	for _, group := range groups {
+		if group["reason"] == "多个候选货源，待确认" {
+			ambiguous = group
+			break
+		}
+	}
+	if ambiguous["reason"] != "多个候选货源，待确认" || ambiguous["url"] != nil || ambiguous["quantity"] != int64(4) {
+		t.Fatal(ambiguous)
+	}
+	candidates := ambiguous["sourceCandidates"].([]object)
+	if len(candidates) != 2 || candidates[0]["url"] != source["sourceItemUrl"] || candidates[1]["url"] != second["sourceItemUrl"] {
+		t.Fatal(candidates)
 	}
 	sums := map[string]int64{}
 	for _, v := range groups[0]["variants"].([]object) {

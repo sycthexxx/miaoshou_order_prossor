@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"order_processor/internal/adapters/miaoshou/web"
 )
 
 func TestScopeReplayAuthoritativeMembership(t *testing.T) {
@@ -73,8 +75,18 @@ func TestScopeReplayAuthoritativeMembership(t *testing.T) {
 	}
 	// Complete empty means clear this scope only, while retaining history.
 	write("07.json", "2026-01-07T00:00:00Z", req, 0)
-	if _, err := Replay(db, dir); err != nil {
+	var cleared OrderChanges
+	committed := func(id string, changes OrderChanges) {
+		if id != account {
+			t.Fatalf("updated unrelated account %s", id)
+		}
+		cleared |= changes
+	}
+	if _, err := ReplayArchivesWithOrderUpdates(db, dir, web.Decoder{}, committed); err != nil {
 		t.Fatal(err)
+	}
+	if cleared != OrderViewsChanged|ProcurementChanged {
+		t.Fatalf("empty scope changes: %b", cleared)
 	}
 	check(0, 1)
 	// Replaying archives after parser upgrades cannot let old snapshots win.
@@ -116,8 +128,34 @@ func TestMultiPageScopeManifestValidation(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "snapshots", a, "pass.json"), b, 0600)
 	}
 	save()
+	// Old package rows can exist even if the new archive transaction failed.
+	if _, err := db.Exec(`DELETE FROM imported_archives WHERE file='1.json';
+        CREATE TEMP TRIGGER fail_archive BEFORE INSERT ON packages WHEN NEW.package_id='1'
+        BEGIN SELECT RAISE(ABORT,'injected archive failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Replay(db, dir); err == nil {
+		t.Fatal("missing import error")
+	}
+	scopes, err = loadOrderScopes(db, a)
+	if err != nil || len(scopes) != 0 {
+		t.Fatal("scope committed with missing archive", scopes, err)
+	}
+	if _, err := db.Exec("DROP TRIGGER fail_archive"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = Replay(db, dir); err != nil {
 		t.Fatal(err)
+	}
+	// A metadata-only pass must wake the order and procurement views on its own.
+	manifest["capturedAt"] = "2026-01-02T01:00:00Z"
+	save()
+	var published OrderChanges
+	if _, err = ReplayArchivesWithOrderUpdates(db, dir, web.Decoder{}, func(_ string, c OrderChanges) { published |= c }); err != nil {
+		t.Fatal(err)
+	}
+	if published != OrderViewsChanged|ProcurementChanged {
+		t.Fatalf("manifest-only changes: %b", published)
 	}
 	scopes, _ = loadOrderScopes(db, a)
 	if len(scopes["waitPurchase"]) != 2 {
@@ -132,7 +170,7 @@ func TestMultiPageScopeManifestValidation(t *testing.T) {
 	}
 	var at string
 	db.QueryRow(`SELECT captured_at FROM order_scope_snapshots`).Scan(&at)
-	if at != "2026-01-02T00:00:00Z" {
+	if at != "2026-01-02T01:00:00Z" {
 		t.Fatal(at)
 	}
 }
@@ -145,10 +183,10 @@ func TestNewerPurchaseScopeWinsOverlap(t *testing.T) {
 	defer db.Close()
 	a, _ := Create(db, "a")
 	tx, _ := db.Begin()
-	if err = saveOrderScope(tx, a, "hasPurchase", "2026-01-01", []string{"old"}, []string{"x"}); err != nil {
+	if _, err = saveOrderScope(tx, a, "hasPurchase", "2026-01-01", []string{"old"}, []string{"x"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = saveOrderScope(tx, a, "waitPurchase", "2026-01-02", []string{"new"}, []string{"x"}); err != nil {
+	if _, err = saveOrderScope(tx, a, "waitPurchase", "2026-01-02", []string{"new"}, []string{"x"}); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {

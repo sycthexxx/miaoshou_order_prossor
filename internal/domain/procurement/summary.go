@@ -93,6 +93,18 @@ func Summarize(packages []orders.Fields, gifts bool) orders.Fields {
 			g, ok := groups[key]
 			if !ok {
 				g = orders.Fields{"key": key, "source": source, "reason": reason, "title": i["cnTitle"], "image": i, "quantity": int64(0), "products": []string{}, "variants": []orders.Fields{}}
+				if len(unique) > 1 {
+					candidates := []orders.Fields{}
+					for k, candidate := range unique {
+						if link := sourceURL(candidate); link != "" {
+							candidates = append(candidates, orders.Fields{
+								"key": k, "source": candidate["source"], "sourceItemId": candidate["sourceItemId"], "url": link,
+							})
+						}
+					}
+					sort.Slice(candidates, func(a, b int) bool { return orders.Text(candidates[a]["key"]) < orders.Text(candidates[b]["key"]) })
+					g["sourceCandidates"] = candidates
+				}
 				if orders.Text(g["title"]) == "" {
 					g["title"] = i["title"]
 				}
@@ -168,11 +180,8 @@ func Summarize(packages []orders.Fields, gifts bool) orders.Fields {
 			return orders.Text(g["variants"].([]orders.Fields)[a]["spec"]) < orders.Text(g["variants"].([]orders.Fields)[b]["spec"])
 		})
 		sort.Strings(g["products"].([]string))
-		// Only expose navigable HTTP(S) source links.
-		source := g["source"].(orders.Fields)
-		u, e := url.Parse(orders.Text(source["sourceItemUrl"]))
-		if e == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
-			g["url"] = u.String()
+		if link := sourceURL(g["source"].(orders.Fields)); link != "" {
+			g["url"] = link
 		}
 		result = append(result, g)
 	}
@@ -184,6 +193,14 @@ func Summarize(packages []orders.Fields, gifts bool) orders.Fields {
 		return orders.Text(result[a]["key"]) < orders.Text(result[b]["key"])
 	})
 	return orders.Fields{"pendingRefundLines": pendingRefund, "groups": result, "quantity": total, "unresolvedQuantity": unresolved, "packages": len(packageIDs), "sources": len(groups)}
+}
+
+func sourceURL(source orders.Fields) string {
+	u, err := url.Parse(orders.Text(source["sourceItemUrl"]))
+	if err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+		return u.String()
+	}
+	return ""
 }
 
 // Missing API quantities alone do not indicate a refund. Keep only actual

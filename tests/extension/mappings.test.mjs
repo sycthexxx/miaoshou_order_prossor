@@ -51,3 +51,20 @@ test('keeps page option labels intact across save and reload, including single-o
   assert.deepEqual(effective(saved,variant)[spec],{alias:target.join(','),parts:target});
  }
 });
+
+test('group exact target labels in dimension order and include an existing native SKU',()=>{
+ const variants=['黑色,XL','Negro, XL','例外','另一规格','倒序'].map(spec=>({spec,quantity:1}));
+ const state=empty();
+ apply(state,'Negro, XL','黑色,XL');
+ apply(state,'例外',['A/B','C'],true);
+ apply(state,'另一规格',['A','B/C'],true);
+ apply(state,'倒序',['XL','黑色'],true);
+ const demand=OPMappings.groupDemand(variants,effective(state,variants),spec=>spec!=='黑色,XL');
+ assert.equal(demand.targets.length,4);
+ const black=demand.bySpec.get('Negro, XL');
+ assert.equal(black,demand.bySpec.get('黑色,XL'));
+ assert.equal(black.quantity,2);
+ assert.equal(black.mapped,true);
+ assert.notEqual(black,demand.bySpec.get('倒序'));
+ assert.notEqual(demand.bySpec.get('例外'),demand.bySpec.get('另一规格'));
+});

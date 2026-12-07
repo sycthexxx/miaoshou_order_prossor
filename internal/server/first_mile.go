@@ -58,8 +58,8 @@ func registerFirstMile(mux *http.ServeMux, db *sql.DB, dir string, g *browserGat
 	}
 	const route = "/api/accounts/{id}/first-mile"
 	mux.HandleFunc("POST "+route+"/runs", accountRoute(func(w http.ResponseWriter, r *http.Request, _ string) {
-		if !currentUser(r).IsAdmin {
-			send(w, 403, map[string]string{"error": "只有管理员可以手动同步"})
+		if !currentUser(r).has("first-mile") {
+			send(w, 403, map[string]string{"error": "当前用户无权限手动同步"})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -94,8 +94,8 @@ func registerFirstMile(mux *http.ServeMux, db *sql.DB, dir string, g *browserGat
 		send(w, 200, settings)
 	}))
 	mux.HandleFunc("PUT "+route+"/settings", accountRoute(func(w http.ResponseWriter, r *http.Request, dir string) {
-		if !currentUser(r).IsAdmin {
-			send(w, 403, map[string]string{"error": "只有管理员可以修改同步设置"})
+		if !currentUser(r).has("first-mile") {
+			send(w, 403, map[string]string{"error": "当前用户无权限修改同步设置"})
 			return
 		}
 		var settings firstMileSettings
@@ -168,8 +168,8 @@ func registerFirstMile(mux *http.ServeMux, db *sql.DB, dir string, g *browserGat
 		send(w, 200, json.RawMessage(data))
 	}))
 	mux.HandleFunc("POST "+route+"/runs/{run}/stop", accountRoute(func(w http.ResponseWriter, r *http.Request, dir string) {
-		if !currentUser(r).IsAdmin {
-			send(w, 403, map[string]string{"error": "只有管理员可以停止同步"})
+		if !currentUser(r).has("first-mile") {
+			send(w, 403, map[string]string{"error": "当前用户无权限停止同步"})
 			return
 		}
 		id := r.PathValue("run")

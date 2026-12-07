@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"sort"
@@ -12,54 +13,102 @@ import (
 )
 
 type procurementCacheKey struct {
-	account string
-	gifts   bool
+	account     string
+	shop        string
+	gifts       bool
+	userID      int64
+	authVersion int64
 }
 type procurementCacheEntry struct {
 	mu          sync.Mutex
 	data        map[string]any
-	revision    int64
+	evicted     bool
 	subscribers map[chan map[string]any]struct{}
 }
 type procurementCache struct {
-	mu      sync.Mutex
-	entries map[procurementCacheKey]*procurementCacheEntry
-	load    func(string, bool) (map[string]any, error)
+	mu         sync.Mutex
+	entries    map[procurementCacheKey]*procurementCacheEntry
+	revision   int64
+	historical map[string]map[int64]int64
+	load       func(procurementCacheKey) (map[string]any, error)
 }
 
-func (c *procurementCache) get(account string, gifts, refresh bool) (map[string]any, error) {
-	key := procurementCacheKey{account, gifts}
-	c.mu.Lock()
-	if c.entries == nil {
-		c.entries = map[procurementCacheKey]*procurementCacheEntry{}
+func (c *procurementCache) lockEntry(key procurementCacheKey) *procurementCacheEntry {
+	for {
+		c.mu.Lock()
+		if c.entries == nil {
+			c.entries = make(map[procurementCacheKey]*procurementCacheEntry)
+		}
+		entry := c.entries[key]
+		if entry == nil {
+			entry = &procurementCacheEntry{}
+			c.entries[key] = entry
+		}
+		c.mu.Unlock()
+		entry.mu.Lock()
+		if !entry.evicted {
+			return entry
+		}
+		// An account refresh removed this inactive entry while we waited.
+		entry.mu.Unlock()
 	}
-	entry := c.entries[key]
-	if entry == nil {
-		entry = &procurementCacheEntry{}
-		c.entries[key] = entry
-	}
-	c.mu.Unlock()
-	// Serialize both initial reads and explicit refreshes for this scope. A slow
-	// older calculation can never overwrite a newer generation.
-	entry.mu.Lock()
+}
+
+func (c *procurementCache) get(key procurementCacheKey, refresh bool) (map[string]any, error) {
+	entry := c.lockEntry(key)
 	defer entry.mu.Unlock()
+	return c.readLocked(key, entry, refresh)
+}
+
+func (c *procurementCache) readLocked(key procurementCacheKey, entry *procurementCacheEntry, refresh bool) (map[string]any, error) {
 	if entry.data != nil && !refresh {
 		return entry.data, nil
 	}
-	data, err := c.load(account, gifts)
+	data, err := c.load(key)
 	if err != nil {
 		return nil, err
 	}
-	at := time.Now().UnixMilli()
-	data["createdAt"] = at
-	if at <= entry.revision {
-		at = entry.revision + 1
+	data["createdAt"] = time.Now().UnixMilli()
+	c.replaceLocked(key.account, entry, data)
+	return data, nil
+}
+
+func (c *procurementCache) setHistorical(account string, units map[int64]int64) {
+	c.mu.Lock()
+	if c.historical == nil {
+		c.historical = make(map[string]map[int64]int64)
 	}
-	entry.revision = at
-	data["revision"] = at
+	if maps.Equal(c.historical[account], units) {
+		c.mu.Unlock()
+		return
+	}
+	c.historical[account] = maps.Clone(units)
+	var entries []*procurementCacheEntry
+	for key, entry := range c.entries {
+		if key.account == account {
+			entries = append(entries, entry)
+		}
+	}
+	c.mu.Unlock()
+	for _, entry := range entries {
+		entry.mu.Lock()
+		if entry.data != nil {
+			data := maps.Clone(entry.data)
+			c.replaceLocked(account, entry, data)
+		}
+		entry.mu.Unlock()
+	}
+}
+
+func (c *procurementCache) replaceLocked(account string, entry *procurementCacheEntry, data map[string]any) {
+	c.mu.Lock()
+	// Reconnecting clients can still hold a revision from an evicted entry.
+	c.revision = max(time.Now().UnixMilli(), c.revision+1)
+	data["revision"] = c.revision
+	data["historicalPurchased"] = c.historical[account]
+	c.mu.Unlock()
 	entry.data = data
 	entry.publishLocked(data)
-	return data, nil
 }
 
 var offerPath = regexp.MustCompile(`^/offer/([0-9]+)\.html$`)
@@ -81,14 +130,22 @@ func sourceOfferID(group map[string]any) string {
 	return ""
 }
 func summaryOfferSnapshot(data map[string]any, account, offer string) (map[string]any, bool) {
+	all, _ := data["groups"].([]map[string]any)
+	var matching []map[string]any
+	for _, group := range all {
+		reason, _ := group["reason"].(string)
+		if reason == "" && sourceOfferID(group) == offer {
+			matching = append(matching, group)
+		}
+	}
+	return buildOfferSnapshot(matching, data["createdAt"], account, offer)
+}
+
+func buildOfferSnapshot(groups []map[string]any, createdAt any, account, offer string) (map[string]any, bool) {
 	variants := map[string]map[string]any{}
 	title := ""
 	var sourceStatus any = map[string]any{"state": "unknown", "reason": "", "checkedAt": "", "source": ""}
-	groups, _ := data["groups"].([]map[string]any)
 	for _, g := range groups {
-		if reason, _ := g["reason"].(string); reason != "" || sourceOfferID(g) != offer {
-			continue
-		}
 		if status, ok := g["sourceStatus"]; ok {
 			sourceStatus = status
 		}
@@ -151,7 +208,7 @@ func summaryOfferSnapshot(data map[string]any, account, offer string) (map[strin
 	}
 	// Deliberately construct a narrow DTO: no order lines, buyer fields, supplier
 	// assignments, or original product payload crosses into the extension.
-	return map[string]any{"version": 1, "offerId": offer, "url": "https://detail.1688.com/offer/" + offer + ".html", "account": account, "title": title, "createdAt": data["createdAt"], "variants": out, "sourceStatus": sourceStatus}, true
+	return map[string]any{"version": 1, "offerId": offer, "url": "https://detail.1688.com/offer/" + offer + ".html", "account": account, "title": title, "createdAt": createdAt, "variants": out, "sourceStatus": sourceStatus}, true
 }
 
 // Only immutable complete snapshots enter these queues. Slow consumers retain
@@ -169,52 +226,57 @@ func (e *procurementCacheEntry) publishLocked(data map[string]any) {
 		}
 	}
 }
-func (c *procurementCache) subscribe(account string, gifts bool) (<-chan map[string]any, func(), error) {
-	if _, err := c.get(account, gifts, false); err != nil {
+func (c *procurementCache) subscribe(key procurementCacheKey) (<-chan map[string]any, func(), error) {
+	e := c.lockEntry(key)
+	defer e.mu.Unlock()
+	data, err := c.readLocked(key, e, false)
+	if err != nil {
 		return nil, nil, err
 	}
-	c.mu.Lock()
-	e := c.entries[procurementCacheKey{account, gifts}]
-	c.mu.Unlock()
-	e.mu.Lock()
-	// Invalidation may happen between the first get and registration. Register
-	// first and regenerate below if necessary, so no refresh can be missed.
 	if e.subscribers == nil {
 		e.subscribers = map[chan map[string]any]struct{}{}
 	}
 	ch := make(chan map[string]any, 1)
 	e.subscribers[ch] = struct{}{}
-	data := e.data
-	if data != nil {
-		ch <- data
-	}
-	e.mu.Unlock()
+	ch <- data
 	cancel := func() { e.mu.Lock(); delete(e.subscribers, ch); e.mu.Unlock() }
-	if data == nil {
-		if _, err := c.get(account, gifts, false); err != nil {
-			cancel()
-			return nil, nil, err
-		}
-	}
 	return ch, cancel, nil
 }
 func (c *procurementCache) refreshAccount(account string) error {
+	return c.refreshReports(account, map[string]bool{account: true})
+}
+
+// Newly changed accounts invalidate every scope. For earlier failures the
+// subscribed entry already has nil data, so only that scope needs a retry.
+func (c *procurementCache) refreshReports(onlyAccount string, changed map[string]bool) error {
 	c.mu.Lock()
-	keys := []procurementCacheKey{}
-	for key := range c.entries {
-		if key.account == account {
-			keys = append(keys, key)
+	entries := make(map[procurementCacheKey]*procurementCacheEntry)
+	for key, entry := range c.entries {
+		if onlyAccount == "" || key.account == onlyAccount {
+			entries[key] = entry
 		}
 	}
 	c.mu.Unlock()
-	if len(keys) == 0 {
-		keys = append(keys, procurementCacheKey{account: account})
-	}
 	var first error
-	for _, key := range keys {
-		if _, err := c.get(key.account, key.gifts, true); err != nil && first == nil {
-			first = err
+	for key, entry := range entries {
+		entry.mu.Lock()
+		if changed[key.account] {
+			entry.data = nil
+		} else if entry.data != nil {
+			entry.mu.Unlock()
+			continue
 		}
+		if len(entry.subscribers) == 0 {
+			if !entry.evicted {
+				c.mu.Lock()
+				delete(c.entries, key)
+				entry.evicted = true
+				c.mu.Unlock()
+			}
+		} else if _, err := c.readLocked(key, entry, false); err != nil && first == nil {
+			first = fmt.Errorf("账户 %s 采购汇总刷新失败：%w", key.account, err)
+		}
+		entry.mu.Unlock()
 	}
 	return first
 }

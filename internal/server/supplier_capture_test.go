@@ -66,8 +66,8 @@ func TestSupplierCaptureLANRoute(t *testing.T) {
 	if w.Code != 200 || result["assigned"] != float64(0) || result["retained"] != float64(0) || result["updated"] != float64(1) || result["supplierName"] != "新的页面厂家" {
 		t.Fatal(w.Code, result)
 	}
-	leases, e := store.SupplierLeases(context.Background(), db, account)
-	if e != nil || len(leases) != 1 || leases[0] != lease {
+	leases, e := store.SupplierLeases(context.Background(), db, account, lease.UserID)
+	if e != nil || len(leases) != 1 || leases[0].SupplierLease != lease {
 		t.Fatal("capture changed procurement ownership", leases, e)
 	}
 	if w := request(other, "http://192.168.1.104:17381", body); w.Code != 400 {

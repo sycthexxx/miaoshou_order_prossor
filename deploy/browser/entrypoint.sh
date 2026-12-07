@@ -1,6 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 mkdir -p "$HOME"
+# The container owns display :99. An unclean stop can leave its X11 files in /tmp.
+if xdpyinfo -display :99 >/dev/null 2>&1; then
+  echo 'Display :99 is already responding' >&2
+  exit 1
+fi
+rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
+
 pids=()
 cleanup(){ trap - TERM INT EXIT; kill -TERM "${pids[@]}" 2>/dev/null || true; wait || true; }
 trap cleanup TERM INT EXIT

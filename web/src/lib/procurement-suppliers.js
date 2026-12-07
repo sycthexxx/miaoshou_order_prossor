@@ -9,7 +9,6 @@ export function procurementSupplierGroups(groups){
  result.sort((a,b)=>b.quantity-a.quantity||a.name.localeCompare(b.name)||a.id-b.id);
  return invalid.products.length?[invalid,...result]:result;
 }
-export function sourceStatusOfferId(group){
- try{const u=new URL(group.url);if(['http:','https:'].includes(u.protocol)&&u.hostname==='detail.1688.com'){const id=u.pathname.match(/^\/offer\/(\d+)\.html$/)?.[1];if(id)return id}}catch{}
- const id=String(group.source?.sourceItemId||'');return group.source?.source==='1688'&&/^\d+$/.test(id)?id:'';
+export function sourceStatusKey(group){
+ return !group.reason&&group.key?.startsWith('source:')?group.key:'';
 }

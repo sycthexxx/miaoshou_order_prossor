@@ -6,6 +6,7 @@ test('use actual active LAN workbench instead of employee localhost',()=>{
  assert.equal(suggestedOrigin('https://detail.1688.com/offer/100.html','http://192.168.1.104:17381'),'http://192.168.1.104:17381');
  assert.equal(suggestedOrigin('chrome://newtab'), '');
  assert.equal(hostPattern(workbenchOrigin('http://192.168.1.104:17381')),'http://192.168.1.104/*');
+ assert.throws(()=>workbenchOrigin('https://detail.1688.com'));assert.throws(()=>workbenchOrigin('https://1688.com.'));
  assert.throws(()=>workbenchOrigin('http://192.168.1.104:17381/secret'));assert.throws(()=>workbenchOrigin('http://user:pass@192.168.1.104'));
 });
 test('dynamic registration supports LAN and https localhost; static http localhost does not duplicate',async()=>{

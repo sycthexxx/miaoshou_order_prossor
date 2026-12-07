@@ -11,18 +11,12 @@ import (
 func registerSupplierLocks(mux *http.ServeMux, db *sql.DB) {
 	const path = "/api/accounts/{id}/supplier-locks"
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-		leases, err := store.SupplierLeases(r.Context(), db, r.PathValue("id"))
+		leases, err := store.SupplierLeases(r.Context(), db, r.PathValue("id"), currentUser(r).ID)
 		if err != nil {
 			send(w, 500, map[string]string{"error": "厂家状态读取失败"})
 			return
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
-		viewer := currentUser(r).ID
-		for i := range leases {
-			if leases[i].UserID != viewer {
-				leases[i].ID = 0
-			}
-		}
 		send(w, 200, leases)
 	})
 	change := func(w http.ResponseWriter, r *http.Request) {

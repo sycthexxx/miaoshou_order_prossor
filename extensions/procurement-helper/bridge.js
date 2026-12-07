@@ -2,6 +2,7 @@
  if(typeof globalThis.__opProcurementBridge?.refresh==='function'){globalThis.__opProcurementBridge.refresh();return}
  function state(ready,error=''){
   document.documentElement.dataset.opProcurementBridgeReady=ready?chrome.runtime.getManifest().version:'';
+  document.documentElement.dataset.opProcurementCandidates=ready?'1':'';
   document.documentElement.dataset.opProcurementBridgeError=error;
   window.dispatchEvent(new CustomEvent('op-procurement-bridge-status'));
  }
@@ -10,18 +11,50 @@
  chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   if(sender.id!==chrome.runtime.id)return;
   if(message.type==='REFRESH_WORKBENCH_BRIDGE'){void refresh().then(()=>reply({ok:true}));return true}
-  const settings=message.type==='GET_PLUGIN_QUERY_SETTINGS';
-  if(!settings&&!['SAVE_CAPTURED_SUPPLIER','GET_PURCHASE_MAPPING','PUT_PURCHASE_MAPPING','GET_PURCHASE_OFFER','SAVE_SOURCE_STATUS'].includes(message.type))return;
-  if(message.origin!==location.origin||(!settings&&(!/^\d+$/.test(message.account)||!/^\d+$/.test(message.productId)))){reply({ok:false,error:'货源回传来源无效'});return}
-  const sourceStatus=message.type==='SAVE_SOURCE_STATUS';
-  const supplier=message.type==='SAVE_CAPTURED_SUPPLIER',offer=message.type==='GET_PURCHASE_OFFER',read=settings||offer||message.type==='GET_PURCHASE_MAPPING';
-  const url=sourceStatus?`/api/accounts/${message.account}/source-status/${message.productId}`:settings?'/api/plugin-query-settings':offer?`/api/accounts/${message.account}/procurement/offers/${message.productId}?gifts=${message.gifts?1:0}`:supplier?`/api/accounts/${message.account}/source-supplier/capture`:`/api/accounts/${message.account}/procurement-mappings/${message.productId}`;
-  const options={method:read?'GET':supplier?'POST':'PUT',credentials:'same-origin',signal:AbortSignal.timeout(15000)};
-  if(!read){options.headers={'Content-Type':'application/json'};options.body=JSON.stringify(sourceStatus?{state:message.state,reason:message.reason,source:'plugin',...(message.evidence?{evidence:message.evidence}:{})}:supplier?{productId:message.productId,name:message.name}:{revision:message.revision,mapping:message.mapping})}
+  const {type,origin,account,productId,token}=message;
+  let method='GET',url,body;
+  const offerQuery='?gifts='+(message.gifts?1:0);
+  switch(type){
+   case 'WORKBENCH_USER':case 'PLUGIN_SESSION':url='/api/session';break;
+   case 'PLUGIN_LOGIN':url='/api/procurement/session/login';method='POST';body={username:message.username,password:message.password};break;
+   case 'PLUGIN_LOGOUT':url='/api/logout';method='POST';break;
+   case 'GET_WORKSPACE_OFFERS':url='/api/workspace/procurement/offers/'+productId+offerQuery;break;
+   case 'GET_PURCHASE_OFFER':
+    url='/api/accounts/'+account+'/procurement/offers/'+productId+offerQuery+(message.shop?'&shop='+encodeURIComponent(message.shop):'');
+    if('candidateGroup' in message||'candidateKey' in message||'leaseId' in message){
+     if(![message.candidateGroup,message.candidateKey].every(key=>typeof key==='string'&&key.trim())||!Number.isSafeInteger(message.leaseId)||message.leaseId<=0){
+      reply({ok:false,error:'候选货源缺少本次采购占用，请重新选用。'});return;
+     }
+     url+='&candidateGroup='+encodeURIComponent(message.candidateGroup)+'&candidateKey='+encodeURIComponent(message.candidateKey)+'&leaseId='+message.leaseId;
+    }
+    break;
+   case 'SAVE_SOURCE_STATUS':
+    url='/api/accounts/'+account+'/source-status/'+productId;method='PUT';
+    body={state:message.state,reason:message.reason,source:'plugin',...(message.evidence?{evidence:message.evidence}:{})};break;
+   case 'SAVE_CAPTURED_SUPPLIER':url='/api/accounts/'+account+'/source-supplier/capture';method='POST';body={productId,name:message.name};break;
+   case 'GET_PURCHASE_MAPPING':case 'PUT_PURCHASE_MAPPING':
+    url='/api/accounts/'+account+'/procurement-mappings/'+productId;
+    if(type==='PUT_PURCHASE_MAPPING'){method='PUT';body={revision:message.revision,mapping:message.mapping}}
+    break;
+   default:return;
+  }
+  const scoped=url.startsWith('/api/accounts/');
+  if(origin!==location.origin||(scoped&&!/^\d+$/.test(account))||((scoped||type==='GET_WORKSPACE_OFFERS')&&!/^\d+$/.test(productId))){
+   reply({ok:false,error:'工作台地址或货源标识无效'});return;
+  }
+  const options={method,credentials:type==='WORKBENCH_USER'?'same-origin':'omit',headers:{},redirect:'error',signal:AbortSignal.timeout(15000)};
+  if(!['PLUGIN_LOGIN','WORKBENCH_USER'].includes(type)){
+   if(!token){reply({ok:false,status:401,error:'请先登录采购助手'});return}
+   options.headers.Authorization='Bearer '+token;
+  }
+  if(body){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}
   fetch(url,options).then(async r=>{
-    if(r.status===404)throw Error('后端未提供此接口或货源不存在，请更新并重启工作台后端后重试');
-    const data=await r.json();reply({ok:r.ok,result:data,status:r.status,...(!r.ok?{error:data.error||'工作台保存失败'}:{})});
-   }).catch(e=>reply({ok:false,error:e.message||'无法连接工作台'}));
+    if(r.status===404){reply({ok:false,status:404,error:'后端未提供此接口或货源不存在，请更新并重启工作台后端后重试'});return}
+    const data=await r.json();
+    if(!r.ok){reply({ok:false,status:r.status,result:data,error:data.error||'工作台请求失败'});return}
+    const result=type==='WORKBENCH_USER'||type==='PLUGIN_SESSION'?{id:data.id,username:data.username}:data;
+    reply({ok:true,status:r.status,result});
+   }).catch(()=>reply({ok:false,error:'无法连接工作台，请检查地址和网络'}));
   return true;
  });
  async function open(event){

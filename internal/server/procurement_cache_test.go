@@ -15,7 +15,8 @@ import (
 
 func TestProcurementCacheReuseRefreshAndIsolation(t *testing.T) {
 	var calls atomic.Int32
-	c := procurementCache{load: func(account string, gifts bool) (map[string]any, error) {
+	c := procurementCache{load: func(key procurementCacheKey) (map[string]any, error) {
+		account, gifts := key.account, key.gifts
 		return map[string]any{"generation": calls.Add(1), "account": account, "gifts": gifts}, nil
 	}}
 	var wg sync.WaitGroup
@@ -23,7 +24,7 @@ func TestProcurementCacheReuseRefreshAndIsolation(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := c.get("a", false, false); err != nil {
+			if _, err := c.get(procurementCacheKey{account: "a"}, false); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -32,28 +33,105 @@ func TestProcurementCacheReuseRefreshAndIsolation(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal(calls.Load())
 	}
-	first, _ := c.get("a", false, false)
-	second, _ := c.get("a", false, true)
+	first, _ := c.get(procurementCacheKey{account: "a"}, false)
+	second, _ := c.get(procurementCacheKey{account: "a"}, true)
 	if first["generation"] == second["generation"] {
 		t.Fatal("refresh reused generation")
 	}
-	same, _ := c.get("a", false, false)
+	same, _ := c.get(procurementCacheKey{account: "a"}, false)
 	if same["generation"] != second["generation"] || same["createdAt"] != second["createdAt"] {
 		t.Fatal(same)
 	}
-	c.get("a", true, false)
-	c.get("b", false, false)
+	c.get(procurementCacheKey{account: "a", gifts: true}, false)
+	c.get(procurementCacheKey{account: "b"}, false)
 	if calls.Load() != 4 {
 		t.Fatal(calls.Load())
 	}
 	// Failure leaves the last successful cache intact.
-	c.load = func(string, bool) (map[string]any, error) { return nil, errors.New("failed") }
-	if _, err := c.get("a", false, true); err == nil {
+	c.load = func(procurementCacheKey) (map[string]any, error) { return nil, errors.New("failed") }
+	if _, err := c.get(procurementCacheKey{account: "a"}, true); err == nil {
 		t.Fatal("expected failure")
 	}
-	same, _ = c.get("a", false, false)
+	same, _ = c.get(procurementCacheKey{account: "a"}, false)
 	if same["generation"] != second["generation"] {
 		t.Fatal(same)
+	}
+}
+
+func TestProcurementChangeReloadsSubscribersAndEvictsIdleScopes(t *testing.T) {
+	loads := map[procurementCacheKey]int{}
+	fail := false
+	cache := &procurementCache{load: func(key procurementCacheKey) (map[string]any, error) {
+		loads[key]++
+		if fail {
+			return nil, errors.New("temporary failure")
+		}
+		return map[string]any{"generation": loads[key]}, nil
+	}}
+	active := procurementCacheKey{account: "1", shop: "s1", userID: 1, authVersion: 2}
+	idle := procurementCacheKey{account: "1", shop: "s2", gifts: true, userID: 2, authVersion: 1}
+	stream, stop, err := cache.subscribe(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	takeSnapshot(t, stream)
+	idleStream, stopIdle, err := cache.subscribe(idle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := takeSnapshot(t, idleStream)
+	stopIdle()
+
+	if err := cache.refreshAccount("new-account"); err != nil || len(loads) != 2 {
+		t.Fatal("unused scope fetched", loads, err)
+	}
+	if err := cache.refreshAccount("1"); err != nil {
+		t.Fatal(err)
+	}
+	if takeSnapshot(t, stream)["generation"] != 2 || loads[idle] != 1 || cache.entries[idle] != nil {
+		t.Fatal("inactive scope retained or reloaded", loads)
+	}
+	if next, err := cache.get(idle, false); err != nil || next["generation"] != 2 || next["revision"].(int64) <= old["revision"].(int64) {
+		t.Fatal("first HTTP read after eviction", next, err)
+	}
+
+	fail = true
+	if err := cache.refreshAccount("1"); err == nil {
+		t.Fatal("active refresh failure lost")
+	}
+	if _, err := cache.get(active, false); err == nil {
+		t.Fatal("returned stale data after committed change")
+	}
+	fail = false
+	report, err := cache.get(active, false)
+	if err != nil || takeSnapshot(t, stream)["revision"] != report["revision"] {
+		t.Fatal("subscription missed recovery", report, err)
+	}
+}
+
+func TestProcurementSubscriptionSurvivesConcurrentInvalidation(t *testing.T) {
+	cache := &procurementCache{load: func(procurementCacheKey) (map[string]any, error) { return map[string]any{}, nil }}
+	key := procurementCacheKey{account: "1"}
+	for i := 0; i < 100; i++ {
+		done := make(chan error, 1)
+		go func() { done <- cache.refreshAccount(key.account) }()
+		stream, stop, err := cache.subscribe(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		before := takeSnapshot(t, stream)
+		if err := cache.refreshAccount(key.account); err != nil {
+			t.Fatal(err)
+		}
+		after := takeSnapshot(t, stream)
+		stop()
+		if after["revision"].(int64) <= before["revision"].(int64) {
+			t.Fatal("subscription remained on an evicted snapshot")
+		}
 	}
 }
 
@@ -148,8 +226,10 @@ func TestProcurementRoutesCacheUntilExplicitRefresh(t *testing.T) {
 
 func TestConcurrentRefreshCannotRestoreOlderGeneration(t *testing.T) {
 	var calls atomic.Int32
-	c := procurementCache{load: func(string, bool) (map[string]any, error) { return map[string]any{"generation": calls.Add(1)}, nil }}
-	if _, err := c.get("a", false, false); err != nil {
+	c := procurementCache{load: func(procurementCacheKey) (map[string]any, error) {
+		return map[string]any{"generation": calls.Add(1)}, nil
+	}}
+	if _, err := c.get(procurementCacheKey{account: "a"}, false); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
@@ -157,14 +237,45 @@ func TestConcurrentRefreshCannotRestoreOlderGeneration(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := c.get("a", false, true); err != nil {
+			if _, err := c.get(procurementCacheKey{account: "a"}, true); err != nil {
 				t.Error(err)
 			}
 		}()
 	}
 	wg.Wait()
-	last, err := c.get("a", false, false)
+	last, err := c.get(procurementCacheKey{account: "a"}, false)
 	if err != nil || last["generation"] != calls.Load() || calls.Load() != 13 {
 		t.Fatal(last, calls.Load(), err)
+	}
+}
+
+func TestHistoricalUnitsPublishWithoutReloadingProcurement(t *testing.T) {
+	loads := 0
+	cache := &procurementCache{load: func(procurementCacheKey) (map[string]any, error) {
+		loads++
+		return map[string]any{}, nil
+	}}
+	stream, cancel, err := cache.subscribe(procurementCacheKey{account: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	first := <-stream
+	input := map[int64]int64{7: 0, 8: 9}
+	cache.setHistorical("1", input)
+	input[8] = 1
+	select {
+	case next := <-stream:
+		counts := next["historicalPurchased"].(map[int64]int64)
+		if _, ok := counts[7]; !ok || counts[7] != 0 || counts[8] != 9 ||
+			next["revision"].(int64) <= first["revision"].(int64) || next["createdAt"] != first["createdAt"] || loads != 1 {
+			t.Fatal(next, first, loads)
+		}
+	default:
+		t.Fatal("historical update was not published")
+	}
+	refreshed, err := cache.get(procurementCacheKey{account: "1", gifts: true}, true)
+	if err != nil || refreshed["historicalPurchased"].(map[int64]int64)[8] != 9 {
+		t.Fatal(refreshed, err)
 	}
 }

@@ -20,39 +20,16 @@ func send(w http.ResponseWriter, status int, v any) {
 }
 func NewWithRuntimeContext(ctx context.Context, db *sql.DB, dir string, runtime accountBrowserRuntime, publicOrigin string) http.Handler {
 	mux := http.NewServeMux()
-	type pluginSettings struct {
-		Account string `json:"account"`
-		Gifts   bool   `json:"gifts"`
-	}
-	mux.HandleFunc("GET /api/plugin-query-settings", func(w http.ResponseWriter, r *http.Request) {
-		var settings pluginSettings
-		err := db.QueryRow(`SELECT a.id, COALESCE(s.include_gifts,0) FROM accounts a
-            LEFT JOIN plugin_query_settings s ON s.account_id=a.id
-            WHERE a.deleted=0 AND (? OR EXISTS (SELECT 1 FROM user_accounts u WHERE u.user_id=? AND u.account_id=a.id))
-            ORDER BY (s.id IS NULL), a.id LIMIT 1`, currentUser(r).IsAdmin, currentUser(r).ID).Scan(&settings.Account, &settings.Gifts)
-		if err != nil && err != sql.ErrNoRows {
-			send(w, 500, map[string]string{"error": "插件设置读取失败"})
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		send(w, 200, settings)
-	})
-	mux.HandleFunc("PUT /api/plugin-query-settings", func(w http.ResponseWriter, r *http.Request) {
-		var settings pluginSettings
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&settings) != nil || store.StorageKey(db, settings.Account) == "" {
-			send(w, 400, map[string]string{"error": "请选择有效账户"})
-			return
-		}
-		_, err := db.Exec(`INSERT INTO plugin_query_settings(id,account_id,include_gifts) VALUES(1,?,?)
-            ON CONFLICT(id) DO UPDATE SET account_id=excluded.account_id,include_gifts=excluded.include_gifts`, settings.Account, settings.Gifts)
-		if err != nil {
-			send(w, 500, map[string]string{"error": "插件设置保存失败"})
-			return
-		}
-		send(w, 200, settings)
-	})
+	notifications := &orderEventNotifications{}
 	mux.HandleFunc("GET /api/accounts", func(w http.ResponseWriter, r *http.Request) {
-		a, e := accessibleAccounts(db, currentUser(r))
+		user := currentUser(r)
+		var a []store.Account
+		var e error
+		if r.URL.Query().Get("management") == "1" && user.has("accounts") {
+			a, e = store.Accounts(db)
+		} else {
+			a, e = accessibleAccounts(db, user)
+		}
 		if e != nil {
 			send(w, 500, map[string]string{"error": "账户读取失败"})
 			return
@@ -60,39 +37,38 @@ func NewWithRuntimeContext(ctx context.Context, db *sql.DB, dir string, runtime 
 		send(w, 200, a)
 	})
 	mux.HandleFunc("POST /api/accounts", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Name string `json:"name"`
-		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil {
-			send(w, 400, map[string]string{"error": "请求格式错误"})
+		name, ok := readAccountName(w, r)
+		if !ok {
 			return
 		}
-		in.Name = strings.TrimSpace(in.Name)
-		if in.Name == "" || len([]rune(in.Name)) > 60 {
-			send(w, 400, map[string]string{"error": "请输入1至60字的账户名称"})
-			return
-		}
-		id, e := store.Create(db, in.Name)
+		id, e := store.Create(db, name)
 		if e != nil {
 			send(w, 409, map[string]string{"error": "创建失败，请检查名称是否重复"})
 			return
 		}
+		notifications.publishShopData()
 		send(w, 201, map[string]string{"id": id})
 	})
-	g := &browserGateway{db: db, runtime: runtime, client: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
-	registerUserAdmin(mux, db)
+	g := &browserGateway{db: db, dataDir: dir, runtime: runtime, client: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
+	registerAccountSettings(mux, g, notifications.publishShopData)
+	registerUserAdmin(mux, db, notifications.publishShopData)
+	registerRoles(mux, db)
+	registerShopWorkspace(mux, db)
+	registerCosts(mux, db, notifications.publishShopCosts)
+	notifications.settlements = newSettlementJobs(ctx, db, notifications)
 	registerFirstMile(mux, db, dir, g)
 	registerTrackingRules(mux, db)
 	registerSupplierLocks(mux, db)
-	mux.HandleFunc("DELETE /api/accounts/{id}", g.removeAccount)
+	mux.HandleFunc("DELETE /api/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		g.removeAccount(w, r, notifications.publishShopData)
+	})
 	packingJobRoutes(ctx, mux, g)
 	proxy := g.action
-	mux.HandleFunc("POST /api/accounts/{id}/packages/{package}/packing", g.packing)
+	mux.HandleFunc("POST /api/accounts/{id}/packages/{package}/packing", requirePackageShop(db, g.packing))
 	mux.HandleFunc("GET /api/accounts/{id}/logistics-company", g.logisticsCompany)
 	mux.HandleFunc("GET /api/accounts/{id}/purchase-info", g.purchaseInfo)
-	mux.HandleFunc("GET /api/accounts/{id}/packages/{package}/amount-detail", g.amountDetail)
-	mux.HandleFunc("GET /api/accounts/{id}/packages/{package}/tracking", g.tracking)
-	mux.HandleFunc("GET /desktop/{id}/{path...}", g.desktop)
+	mux.HandleFunc("GET /api/accounts/{id}/packages/{package}/amount-detail", requirePackageShop(db, g.amountDetail))
+	mux.HandleFunc("GET /api/accounts/{id}/packages/{package}/tracking", requirePackageShop(db, g.tracking))
 	mux.HandleFunc("POST /api/accounts/{id}/login", proxy("login"))
 	mux.HandleFunc("POST /api/accounts/{id}/restart-container", proxy("restart-container"))
 	mux.HandleFunc("POST /api/accounts/{id}/close", proxy("close"))
@@ -109,7 +85,7 @@ func NewWithRuntimeContext(ctx context.Context, db *sql.DB, dir string, runtime 
 		if page < 1 || page > 1000000 {
 			page = 1
 		}
-		d, e := store.Products(db, id, r.URL.Query().Get("q"), page, r.URL.Query().Get("status"))
+		d, e := store.ProductsForUser(db, id, shopScopeUser(r), r.URL.Query().Get("q"), page, r.URL.Query().Get("status"))
 		if e != nil {
 			send(w, 500, map[string]string{"error": "产品读取失败"})
 			return
@@ -119,7 +95,11 @@ func NewWithRuntimeContext(ctx context.Context, db *sql.DB, dir string, runtime 
 	mux.HandleFunc("POST /api/accounts/{id}/sync-pending", proxy("sync-pending"))
 	mux.HandleFunc("POST /api/accounts/{id}/stop-sync", proxy("stop-sync"))
 	cache := procurementRoutes(mux, db)
-	notifications := &orderEventNotifications{}
+	startHistoricalShipmentUnits(ctx, db, cache)
+	startOrderArchiveSync(ctx, db, dir, cache, notifications)
+	sales := registerDailySales(mux, db, notifications)
+	registerSettlements(mux, notifications.settlements, sales)
+	registerGMVNotifications(ctx, mux, db, dir, sales, &http.Client{Timeout: 8 * time.Second})
 	registerTrackingSchedule(ctx, mux, dir, g, notifications)
 	orderEventRoutes(ctx, mux, db, dir, cache, notifications)
 	sourceStatusRoutes(mux, db, cache)
@@ -158,7 +138,7 @@ func NewWithRuntimeContext(ctx context.Context, db *sql.DB, dir string, runtime 
 	})
 
 	mux.HandleFunc("GET /api/accounts/{id}/shipped-summary", func(w http.ResponseWriter, r *http.Request) {
-		groups, err := store.ShippedSummary(db, r.PathValue("id"))
+		groups, err := store.ShippedSummaryForUser(db, r.PathValue("id"), shopScopeUser(r))
 		if err != nil {
 			send(w, 500, map[string]string{"error": "读取已出货汇总失败"})
 			return
@@ -171,11 +151,23 @@ func NewWithRuntimeContext(ctx context.Context, db *sql.DB, dir string, runtime 
 			send(w, 404, map[string]string{"error": "账户不存在"})
 			return
 		}
-		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		query := r.URL.Query()
+		page, _ := strconv.Atoi(query.Get("page"))
 		if page < 1 || page > 1000000 {
 			page = 1
 		}
-		data, e := store.Orders(db, id, r.URL.Query().Get("q"), page, 20, r.URL.Query().Get("status"), r.URL.Query().Get("purchaseTab"))
+		sales := store.SalesOrderFilter{PaidDate: query.Get("paidDate"), Status: query.Get("salesStatus")}
+		if _, err := time.Parse(time.DateOnly, sales.PaidDate); sales.PaidDate != "" && err != nil {
+			send(w, 400, map[string]string{"error": "付款日期无效"})
+			return
+		}
+		switch sales.Status {
+		case "", "valid", "cancelled", "total":
+		default:
+			send(w, 400, map[string]string{"error": "销售订单类别无效"})
+			return
+		}
+		data, e := store.OrdersWithSalesFilterForUser(db, id, shopScopeUser(r), query.Get("q"), page, 20, sales, query.Get("status"), query.Get("purchaseTab"))
 		if e != nil {
 			send(w, 500, map[string]string{"error": "订单读取失败"})
 			return
@@ -184,7 +176,29 @@ func NewWithRuntimeContext(ctx context.Context, db *sql.DB, dir string, runtime 
 	})
 	mux.Handle("/", http.FileServer(http.Dir("dist")))
 	auth := &authentication{db: db, sessions: map[string]loginSession{}}
+	registerShopOperations(mux, sales, notifications.settlements, auth)
+	registerHostMetrics(ctx, mux, auth)
+	mux.HandleFunc("GET /desktop/{id}/{path...}", func(w http.ResponseWriter, r *http.Request) { g.desktop(w, r, auth) })
+	mux.HandleFunc("POST /api/accounts/{id}/desktop-session", g.openDesktop)
+	mux.HandleFunc("GET /api/accounts/{id}/desktop-session/ws", g.desktopStream(auth))
 	mux.HandleFunc("GET /api/accounts/{id}/procurement/ws", cache.stream(auth))
 	mux.HandleFunc("GET /api/accounts/{id}/order-events/ws", notifications.stream(db, auth))
 	return requestBoundary(auth.protect(mux), publicOrigin)
+}
+
+func requirePackageShop(db *sql.DB, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if userID := shopScopeUser(r); userID != 0 {
+			ok, err := store.CanAccessPackage(r.Context(), db, r.PathValue("id"), userID, r.PathValue("package"))
+			if err != nil {
+				send(w, 500, map[string]string{"error": "无法核对包裹所属店铺"})
+				return
+			}
+			if !ok {
+				send(w, 404, map[string]string{"error": "包裹不存在"})
+				return
+			}
+		}
+		next(w, r)
+	}
 }

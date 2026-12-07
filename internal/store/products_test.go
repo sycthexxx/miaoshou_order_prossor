@@ -110,7 +110,7 @@ func TestProductStatusFilterCountsAndPagination(t *testing.T) {
 			a = other
 		}
 		p := object{"platform": "tiktok", "shopId": "1", "platformItemId": fmt.Sprint(i), "status": status, "title": "test"}
-		if e := saveProduct(tx, a, "2026", "test", p); e != nil {
+		if _, e := saveProduct(tx, a, "2026", "test", p); e != nil {
 			t.Fatal(e)
 		}
 	}

@@ -29,14 +29,6 @@ func Open(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, e
 	}
-	if _, e = db.Exec(`CREATE TABLE IF NOT EXISTS plugin_query_settings (
-        id INTEGER PRIMARY KEY CHECK(id=1),
-        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-        include_gifts INTEGER NOT NULL DEFAULT 0
-    )`); e != nil {
-		db.Close()
-		return nil, e
-	}
 	if e = migrateOrders(db); e != nil {
 		db.Close()
 		return nil, e
@@ -46,6 +38,18 @@ func Open(path string) (*sql.DB, error) {
 		return nil, e
 	}
 	if e = migrateOrderEvents(db); e != nil {
+		db.Close()
+		return nil, e
+	}
+	if e = migrateOrderListIndex(db); e != nil {
+		db.Close()
+		return nil, e
+	}
+	if e = migrateSettlements(db); e != nil {
+		db.Close()
+		return nil, e
+	}
+	if e = migrateCosts(db); e != nil {
 		db.Close()
 		return nil, e
 	}
@@ -62,6 +66,10 @@ func Open(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, e
 	}
+	if e = migrateUserShops(db); e != nil {
+		db.Close()
+		return nil, e
+	}
 	if _, e = db.Exec(`CREATE TABLE IF NOT EXISTS package_purchase_logistics(
  account_id INTEGER NOT NULL REFERENCES accounts(id),
  package_id TEXT NOT NULL, captured_at TEXT NOT NULL, purchases TEXT NOT NULL,
@@ -70,6 +78,11 @@ func Open(path string) (*sql.DB, error) {
  account_id INTEGER NOT NULL REFERENCES accounts(id), number TEXT NOT NULL,
  status TEXT NOT NULL, event_time TEXT NOT NULL, event_at INTEGER NOT NULL, requested_at INTEGER NOT NULL,
  PRIMARY KEY(account_id,number));
+ CREATE TABLE IF NOT EXISTS gmv_notification_sends(
+ account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+ slot TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(account_id,slot));
+ CREATE TABLE IF NOT EXISTS workspace_gmv_notification_sends(
+ slot TEXT PRIMARY KEY, status TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS domestic_tracking_rules(
  account_id INTEGER PRIMARY KEY REFERENCES accounts(id), rules TEXT NOT NULL)`); e != nil {
 		db.Close()

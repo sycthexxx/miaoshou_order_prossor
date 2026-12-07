@@ -81,7 +81,7 @@ func TestPackingJobHTTPSourceSelectionAndSinglePackageWrites(t *testing.T) {
 	mux := http.NewServeMux()
 	packingJobRoutes(nil, mux, g)
 	registerSupplierLocks(mux, db)
-	actor := loginUser{ID: 1, Username: "管理员"}
+	actor := loginUser{ID: 1, Username: "管理员", IsAdmin: true}
 	acquire := func(supplier string) store.SupplierLease {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/api/accounts/"+account+"/supplier-locks/"+supplier, nil)
@@ -118,7 +118,12 @@ func TestPackingJobHTTPSourceSelectionAndSinglePackageWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	lease = acquire(fmt.Sprint(supplierID))
-	if refused := create(loginUser{ID: 2, Username: "另一用户"}); refused.Code != 409 {
+	otherID, err := store.SaveUser(t.Context(), db, 0, store.UserInput{Username: "另一用户", Password: "fixture",
+		Shops: []store.AssignedShop{{AccountID: account, ShopID: "shop"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused := create(loginUser{ID: otherID, Username: "另一用户"}); refused.Code != 409 {
 		t.Fatal("another user submitted with a copied lease", refused.Code)
 	}
 	if _, err := db.Exec(`INSERT INTO shop_products(account_id,platform,shop_id,platform_item_id,payload,captured_at,source_file)
@@ -170,7 +175,8 @@ func TestPackingJobHTTPSourceSelectionAndSinglePackageWrites(t *testing.T) {
 	}
 	// Completed task editing uses saved scope and only queues a new task.
 	previewResponse := httptest.NewRecorder()
-	mux.ServeHTTP(previewResponse, httptest.NewRequest("GET", fmt.Sprintf("/api/accounts/%s/packing-jobs/%d/rerun-preview", account, jobs[0].ID), nil))
+	previewRequest := httptest.NewRequest("GET", fmt.Sprintf("/api/accounts/%s/packing-jobs/%d/rerun-preview", account, jobs[0].ID), nil)
+	mux.ServeHTTP(previewResponse, previewRequest.WithContext(context.WithValue(previewRequest.Context(), userContextKey{}, actor)))
 	if previewResponse.Code != 200 {
 		t.Fatal(previewResponse.Code, previewResponse.Body.String())
 	}
@@ -184,7 +190,8 @@ func TestPackingJobHTTPSourceSelectionAndSinglePackageWrites(t *testing.T) {
 	}
 	data, _ := json.Marshal(in)
 	retryResponse := httptest.NewRecorder()
-	mux.ServeHTTP(retryResponse, httptest.NewRequest("POST", fmt.Sprintf("/api/accounts/%s/packing-jobs/%d/rerun", account, jobs[0].ID), strings.NewReader(string(data))))
+	retryRequest := httptest.NewRequest("POST", fmt.Sprintf("/api/accounts/%s/packing-jobs/%d/rerun", account, jobs[0].ID), strings.NewReader(string(data)))
+	mux.ServeHTTP(retryResponse, retryRequest.WithContext(context.WithValue(retryRequest.Context(), userContextKey{}, actor)))
 	if retryResponse.Code != 201 || len(calls) != 2 {
 		t.Fatal("rerun route failed or sent synchronously", retryResponse.Code, retryResponse.Body.String(), calls)
 	}

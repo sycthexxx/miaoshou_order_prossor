@@ -22,8 +22,22 @@ export async function syncProducts(s,pause=ms=>new Promise(r=>setTimeout(r,ms)))
    selectedShops=JSON.stringify(shops);job.shops=shops;return d;
   }
   await page.goto('https://erp.91miaoshou.com/tiktok/item/item',{waitUntil:'domcontentloaded'});
-  await page.getByRole('button',{name:'重置',exact:true}).waitFor({timeout:45000});await spacing();
-  job.step='重置产品筛选';let d=await capture(()=>page.getByRole('button',{name:'重置',exact:true}).click(),1);
+  const reset=page.getByRole('button',{name:'重置',exact:true});
+  await reset.waitFor({timeout:45000});await spacing();
+  job.step='重置产品筛选';check();await reset.click();
+  job.step='选择店铺';
+  const shop=page.locator('.shop-group .el-cascader .el-input__inner:visible');
+  await shop.click({timeout:10000});
+  const regions=page.locator('.el-cascader__dropdown:visible .el-cascader-menu').first()
+   .locator('label.el-checkbox:not(.is-disabled)');
+  await regions.first().waitFor({timeout:10000});
+  for(const region of await regions.all()){
+   if(!await region.locator('input').isChecked())await region.click({timeout:10000});
+  }
+  await shop.press('Escape');
+  await spacing();job.step='搜索重置后的店铺产品';
+  const search=reset.locator('xpath=..').getByRole('button').filter({hasText:/^\s*搜索\s*$/,visible:true});
+  let d=await capture(()=>search.click(),1);
   if(d.pageSize!==200){job.step='设置产品每页 200 条';await spacing();await page.locator('.el-pagination__sizes input').click();
    d=await capture(()=>page.getByRole('listitem').filter({hasText:/^200条\/页$/,visible:true}).click(),1);
    if(d.pageSize!==200)throw new Error('产品每页条数设置未生效');
@@ -41,7 +55,7 @@ export async function syncProducts(s,pause=ms=>new Promise(r=>setTimeout(r,ms)))
     d=await capture(()=>page.locator('.el-pagination .btn-next').click({timeout:15000}),next);
    }
   }
-  await spacing();await Promise.all([...s.pending]);check();if(s.state==='archive_error')throw new Error('原始响应保存失败');job.state='completed';job.step='产品采集完成，等待后台入库';
+  await spacing();await Promise.all([...s.pending]);check();if(s.state==='archive_error')throw new Error('原始响应保存失败');job.state='completed';job.step='产品采集完成';
  }catch(e){job.state=job.cancel?'cancelled':'failed';job.errorDetail=String(e.message).slice(0,6000);job.error=`${job.step}失败：${String(e.message).split('\n')[0]}`}
  finally{job.finishedAt=new Date().toISOString();await page?.close().catch(()=>{})}
 }

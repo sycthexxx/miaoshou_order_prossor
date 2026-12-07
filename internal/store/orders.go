@@ -1,10 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
-	"encoding/json"
 	"order_processor/internal/domain/orders"
-	"strings"
 )
 
 type object = orders.Fields
@@ -58,148 +57,85 @@ CREATE TABLE IF NOT EXISTS imported_archives(id INTEGER PRIMARY KEY AUTOINCREMEN
 }
 
 func Orders(db rowsQuerier, account, query string, page, size int, statuses ...string) (object, error) {
-	// A bounded page is returned; source snapshots stay in SQLite for reprocessing.
-	rows, e := db.Query(`SELECT p.id,p.package_id,p.payload,p.captured_at,p.source_file,
- COALESCE(l.purchases,'[]'),COALESCE(l.captured_at,'')
- FROM packages p LEFT JOIN package_purchase_logistics l ON l.account_id=p.account_id AND l.package_id=p.package_id
- WHERE p.account_id=? ORDER BY p.captured_at DESC,p.package_id DESC`, account)
-	if e != nil {
-		return nil, e
+	return OrdersForUser(db, account, 0, query, page, size, statuses...)
+}
+
+func OrdersForUser(db rowsQuerier, account string, userID int64, query string, page, size int, statuses ...string) (object, error) {
+	return OrdersWithSalesFilterForUser(db, account, userID, query, page, size, SalesOrderFilter{}, statuses...)
+}
+
+type SalesOrderFilter struct {
+	PaidDate string
+	Status   string
+}
+
+func OrdersWithSalesFilter(db rowsQuerier, account, query string, page, size int, sales SalesOrderFilter, statuses ...string) (object, error) {
+	return OrdersWithSalesFilterForUser(db, account, 0, query, page, size, sales, statuses...)
+}
+
+// PackageShopScope requires packages to use alias p. Reject a mixed-shop
+// package as a whole because its buyer, amounts and shipping are package-wide.
+func PackageShopScope(userID int64) (string, []any) {
+	if userID == 0 {
+		return "1", nil
 	}
-	all := []object{}
-	for rows.Next() {
-		var id, payload, at, file, purchases, logisticsAt string
-		var localID int64
-		if e = rows.Scan(&localID, &id, &payload, &at, &file, &purchases, &logisticsAt); e != nil {
-			rows.Close()
-			return nil, e
-		}
-		var p object
-		if e = decode([]byte(payload), &p); e != nil {
-			rows.Close()
-			return nil, e
-		}
-		items := objects(p["items"])
-		p["id"] = localID
-		p["items"] = items
-		p["capturedAt"] = at
-		p["sourceFile"] = file
-		p["firstMilePurchases"] = json.RawMessage(purchases)
-		p["firstMileCapturedAt"] = logisticsAt
-		all = append(all, p)
+	return `EXISTS (SELECT 1 FROM user_shops us WHERE us.user_id=? AND us.account_id=p.account_id
+			AND us.shop_id=trim(p.payload->>'$.shopId')) AND (` + packageSingleShop + `)`, []any{userID}
+}
+
+const packageSingleShop = `coalesce(nullif(trim(p.payload->>'$.orderInfo.shopId'),''),trim(p.payload->>'$.shopId'))=trim(p.payload->>'$.shopId')
+		AND NOT EXISTS (
+			SELECT 1 FROM json_each(p.payload) part JOIN json_each(CASE WHEN part.type='array' THEN part.value END) i
+			` + packageChildShopConflict + `)`
+
+const packageChildShopConflict = `WHERE part.key IN ('items','orderList','mergePackageList','mergedPackageList','subPackageList')
+			  AND CASE WHEN i.type='object' THEN (
+			       coalesce(nullif(trim(i.value->>'$.shopId'),''),trim(p.payload->>'$.shopId'))<>trim(p.payload->>'$.shopId')
+			    OR coalesce(nullif(trim(i.value->>'$.orderInfo.shopId'),''),trim(p.payload->>'$.shopId'))<>trim(p.payload->>'$.shopId')
+			  ) END`
+
+func CanAccessPackage(ctx context.Context, db *sql.DB, account string, userID int64, packageID string) (bool, error) {
+	scope, args := PackageShopScope(userID)
+	var allowed bool
+	err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM packages p WHERE p.account_id=? AND p.package_id=? AND "+scope+")",
+		append([]any{account, packageID}, args...)...).Scan(&allowed)
+	return allowed, err
+}
+
+func OrdersWithSalesFilterForUser(db rowsQuerier, account string, userID int64, query string, page, size int, sales SalesOrderFilter, statuses ...string) (object, error) {
+	return OrdersForShop(db, account, userID, "", query, page, size, sales, statuses...)
+}
+
+func OrdersForShop(db rowsQuerier, account string, userID int64, shop, query string, page, size int, sales SalesOrderFilter, statuses ...string) (object, error) {
+	var shops []string
+	if shop != "" {
+		shops = []string{shop}
 	}
-	e = rows.Err()
-	rows.Close()
-	if e != nil {
-		return nil, e
-	}
-	tr, e := db.Query("SELECT package_id,item_id,payload FROM translations WHERE account_id=?", account)
-	if e != nil {
-		return nil, e
-	}
-	translations := map[string]object{}
-	for tr.Next() {
-		var pid, iid, payload string
-		if e = tr.Scan(&pid, &iid, &payload); e != nil {
-			tr.Close()
-			return nil, e
-		}
-		var t object
-		if e = decode([]byte(payload), &t); e != nil {
-			tr.Close()
-			return nil, e
-		}
-		translations[pid+"/"+iid] = t
-	}
-	e = tr.Err()
-	tr.Close()
-	if e != nil {
-		return nil, e
-	}
-	products, e := productMap(db, account)
-	if e != nil {
-		return nil, e
-	}
-	scopes, e := loadOrderScopes(db, account)
-	if e != nil {
-		return nil, e
-	}
-	filtered := []object{}
-	status := "all"
+	return OrdersForShops(db, account, userID, shops, query, page, size, sales, statuses...)
+}
+
+func OrdersForShops(db rowsQuerier, account string, userID int64, shops []string, query string, page, size int, sales SalesOrderFilter, statuses ...string) (object, error) {
+	status, purchase := "all", ""
 	if len(statuses) > 0 && statuses[0] != "" {
 		status = statuses[0]
 	}
-	purchase := ""
 	if len(statuses) > 1 && status == "waitProcess" {
 		purchase = statuses[1]
 	}
-	counts := map[string]int{"waitPurchase": 0, "hasPurchase": 0, "all": 0, "waitProcess": 0, "waitShip": 0, "submitPlatform": 0, "waitReceiverConfirm": 0, "isolation": 0, "closed": 0}
-	for _, p := range all {
-		matches := false
-		tabs, purchaseScope := scopes.Membership(p)
-		p["procurementEligible"] = purchaseScope == "waitPurchase"
-		for _, tab := range tabs {
-			counts[tab]++
-			if tab == "waitProcess" && purchaseScope != "" {
-				counts[purchaseScope]++
-			}
-			if tab == status {
-				matches = true
-			}
-		}
-		if matches && status == "waitProcess" && purchase != "" {
-			matches = purchaseScope == purchase
-		}
-		if !matches {
-			continue
-		}
-		for _, item := range p["items"].([]object) {
-			platform, shop := text(item["platform"]), text(item["shopId"])
-			if platform == "" {
-				platform = text(p["platform"])
-			}
-			if shop == "" {
-				shop = text(p["shopId"])
-			}
-			product := products[productKey{platform, shop, text(item["platformItemId"])}]
-			item["sourceState"] = sourceState(product)
-			if product != nil {
-				item["productLocalId"] = product["id"]
-				item["sourceList"] = product["sourceList"]
-			}
-			if t := translations[text(p["opOrderPackageId"])+"/"+text(item["opOrderItemId"])]; t != nil {
-				item["skuSubCnName"] = t["skuSubCnName"]
-				item["cnTitle"] = t["cnTitle"]
-			}
-		}
-		b, _ := json.Marshal(p)
-		if query == "" || strings.Contains(strings.ToLower(string(b)), strings.ToLower(query)) {
-			filtered = append(filtered, p)
-		}
+	list, err := FindOrders(db, account, userID, shops, query, sales, status, purchase)
+	if err != nil {
+		return nil, err
 	}
-	total := len(filtered)
-	start := (page - 1) * size
-	if start > total {
-		start = total
+	total := len(list.Entries)
+	start := min(total, (page-1)*size)
+	end := start + min(total-start, size)
+	items, err := LoadOrderPage(db, account, list.Entries[start:end])
+	if err != nil {
+		return nil, err
 	}
-	end := start + size
-	if end > total {
-		end = total
+	result := object{"items": items, "total": total, "page": page, "pageSize": size, "counts": list.Counts, "status": status, "purchaseTab": purchase}
+	if sales.PaidDate != "" || sales.Status != "" {
+		result["salesOrderCount"] = list.SalesOrderCount
 	}
-	if start < end {
-		states, err := domesticTrackingStates(db, account)
-		if err != nil {
-			return nil, err
-		}
-		if len(states) > 0 {
-			for _, order := range filtered[start:end] {
-				purchases, err := withDomesticTracking(order["firstMilePurchases"].(json.RawMessage), states)
-				if err != nil {
-					return nil, err
-				}
-				order["firstMilePurchases"] = purchases
-			}
-		}
-	}
-	return object{"items": filtered[start:end], "total": total, "page": page, "pageSize": size, "counts": counts, "status": status, "purchaseTab": purchase}, nil
+	return result, nil
 }

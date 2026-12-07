@@ -45,8 +45,8 @@ func readTrackingSchedule(file string) (trackingSchedule, error) {
 func registerTrackingSchedule(ctx context.Context, mux *http.ServeMux, dir string, g *browserGateway, notifications *orderEventNotifications) {
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
 		mux.HandleFunc(method+" /api/accounts/{id}/first-mile/tracking-sync-settings", func(w http.ResponseWriter, r *http.Request) {
-			if !currentUser(r).IsAdmin {
-				send(w, 403, map[string]string{"error": "只有管理员可以管理物流轨迹同步"})
+			if !currentUser(r).has("first-mile") {
+				send(w, 403, map[string]string{"error": "当前用户无权限管理物流轨迹同步"})
 				return
 			}
 			key := store.StorageKey(g.db, r.PathValue("id"))
@@ -202,7 +202,7 @@ func (g *browserGateway) syncPendingWaybills(ctx context.Context, account store.
 		success++
 	}
 	if success > 0 {
-		notifications.publishOrderData(account.ID)
+		notifications.publishChanges(account.ID, store.OrderViewsChanged)
 	}
 	log.Printf("账户 %s 物流轨迹自动同步完成：成功 %d，失败 %d", account.ID, success, failed)
 }

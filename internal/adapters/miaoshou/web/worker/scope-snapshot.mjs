@@ -26,4 +26,5 @@ export async function writeScopeSnapshot(root,accountId,snapshot){
  try{await handle.writeFile(JSON.stringify({version:1,accountId,capturedAt,...snapshot}));await handle.sync()}finally{await handle.close()}
  await rename(file+'.tmp',file);
  const directory=await open(dir,'r');try{await directory.sync()}finally{await directory.close()}
+ return capturedAt;
 }

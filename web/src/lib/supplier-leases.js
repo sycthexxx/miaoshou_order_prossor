@@ -53,6 +53,12 @@ export function useSupplierLeases(props,onLost,reportError){
    if(version===generation){reportError(e.message);void refresh()}
   }finally{if(version===generation)delete pending.value[id]}
  }
+ function recordCandidateSelection(leaseId,groupKey,candidateKey){
+  const lease=held.value[0];
+  if(lease?.leaseId!==leaseId)return;
+  lease.candidateSelections={...lease.candidateSelections,[groupKey]:candidateKey};
+  revision++;
+ }
  watch(()=>props.account,()=>{
   generation++;
   owners.value={};held.value={};pending.value={};ready.value=false;
@@ -60,5 +66,5 @@ export function useSupplierLeases(props,onLost,reportError){
  },{immediate:true,flush:'sync'});
  onMounted(()=>{timer=setInterval(refresh,3000);window.addEventListener('focus',refresh)});
  onUnmounted(()=>{generation++;clearInterval(timer);window.removeEventListener('focus',refresh)});
- return {owners,held,pending,ready,acquire,release};
+ return {owners,held,pending,ready,acquire,release,recordCandidateSelection};
 }

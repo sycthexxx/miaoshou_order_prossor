@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -12,7 +13,54 @@ func migrateSuppliers(db *sql.DB) error {
 	_, e := db.Exec(`CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id INTEGER NOT NULL,platform TEXT NOT NULL,name TEXT NOT NULL,UNIQUE(account_id,platform,name));
  CREATE TABLE IF NOT EXISTS supplier_evidence(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id INTEGER NOT NULL,package_id TEXT NOT NULL,purchase_id TEXT NOT NULL,supplier_id INTEGER NOT NULL REFERENCES suppliers(id),order_no TEXT NOT NULL,purchase_no TEXT NOT NULL,captured_at TEXT NOT NULL,source_file TEXT NOT NULL,UNIQUE(account_id,package_id,purchase_id));
  CREATE TABLE IF NOT EXISTS source_suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id INTEGER NOT NULL,source TEXT NOT NULL,site TEXT NOT NULL,product_id TEXT NOT NULL,supplier_id INTEGER NOT NULL REFERENCES suppliers(id),updated_at TEXT NOT NULL,UNIQUE(account_id,source,site,product_id));`)
-	return e
+	if e != nil {
+		return e
+	}
+	for _, column := range []struct{ name, definition string }{
+		{"historical_units", "INTEGER NOT NULL DEFAULT 0"},
+		{"historical_units_through", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var exists bool
+		if e = db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('suppliers') WHERE name=?)", column.name).Scan(&exists); e != nil {
+			return e
+		}
+		if !exists {
+			if _, e = db.Exec("ALTER TABLE suppliers ADD COLUMN " + column.name + " " + column.definition); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+type HistoricalSupplier struct {
+	Account string
+	ID      int64
+	Units   int64
+	Through string
+}
+
+func HistoricalSuppliers(ctx context.Context, db *sql.DB) ([]HistoricalSupplier, error) {
+	rows, err := db.QueryContext(ctx, `SELECT s.account_id,s.id,s.historical_units,s.historical_units_through
+		FROM suppliers s JOIN accounts a ON a.id=s.account_id AND a.deleted=0 ORDER BY s.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var suppliers []HistoricalSupplier
+	for rows.Next() {
+		var s HistoricalSupplier
+		if err := rows.Scan(&s.Account, &s.ID, &s.Units, &s.Through); err != nil {
+			return nil, err
+		}
+		suppliers = append(suppliers, s)
+	}
+	return suppliers, rows.Err()
+}
+
+func SaveHistoricalShipmentUnits(ctx context.Context, db *sql.DB, supplier int64, through string, units int64) error {
+	_, err := db.ExecContext(ctx, "UPDATE suppliers SET historical_units=?,historical_units_through=? WHERE id=?", units, through, supplier)
+	return err
 }
 
 // Names are the only seller identity returned by this endpoint. Never treat a
@@ -62,6 +110,10 @@ func saveOutbound(tx *sql.Tx, account, at, file string, p object) error {
 }
 
 func Suppliers(db *sql.DB, account string) ([]object, error) {
+	return SuppliersForUser(db, account, 0)
+}
+
+func SuppliersForUser(db *sql.DB, account string, userID int64) ([]object, error) {
 	rows, e := db.Query(`SELECT id,platform,name FROM suppliers WHERE account_id=? ORDER BY name,id`, account)
 	if e != nil {
 		return nil, e
@@ -82,7 +134,14 @@ func Suppliers(db *sql.DB, account string) ([]object, error) {
 		return nil, e
 	}
 	for _, s := range result {
-		r, e := db.Query(`SELECT package_id,order_no,purchase_no,captured_at,source_file FROM supplier_evidence WHERE account_id=? AND supplier_id=? ORDER BY captured_at DESC`, account, s["id"])
+		query := `SELECT e.package_id,e.order_no,e.purchase_no,e.captured_at,e.source_file FROM supplier_evidence e WHERE e.account_id=? AND e.supplier_id=?`
+		args := []any{account, s["id"]}
+		if userID != 0 {
+			scope, scopeArgs := PackageShopScope(userID)
+			query += " AND EXISTS (SELECT 1 FROM packages p WHERE p.account_id=e.account_id AND p.package_id=e.package_id AND " + scope + ")"
+			args = append(args, scopeArgs...)
+		}
+		r, e := db.Query(query+" ORDER BY e.captured_at DESC", args...)
 		if e != nil {
 			return nil, e
 		}
@@ -120,39 +179,47 @@ func Suppliers(db *sql.DB, account string) ([]object, error) {
 	return result, nil
 }
 
-func AssignSupplier(db *sql.DB, userID int64, account, source, site, product string, supplier int64) error {
+func AssignSupplier(db *sql.DB, userID int64, account, source, site, product string, supplier int64) (bool, error) {
 	if source == "" || product == "" || len(source) > 100 || len(site) > 100 || len(product) > 200 || supplier < 0 {
-		return fmt.Errorf("货源参数不正确")
+		return false, fmt.Errorf("货源参数不正确")
 	}
 	purchases := purchasesFor(db)
 	purchases.RLock()
 	defer purchases.RUnlock()
 	tx, e := db.Begin()
 	if e != nil {
-		return e
+		return false, e
 	}
 	defer tx.Rollback()
 	// Only allow an actual source from this account's synchronized shop products.
 	var valid int
 	e = tx.QueryRow(`SELECT 1 FROM shop_products p,json_each(p.payload,'$.sourceList') s WHERE p.account_id=? AND json_extract(s.value,'$.source')=? AND COALESCE(json_extract(s.value,'$.sourceSite'),'')=? AND CAST(json_extract(s.value,'$.sourceItemId') AS TEXT)=? LIMIT 1`, account, source, site, product).Scan(&valid)
 	if e != nil {
-		return fmt.Errorf("货源不属于当前账户已同步的产品")
+		return false, fmt.Errorf("货源不属于当前账户已同步的产品")
 	}
 	if e = purchases.checkSourceAvailable(tx, account, userID, source, product, &site, supplier); e != nil {
-		return e
+		return false, e
 	}
+	var result sql.Result
 	if supplier == 0 {
-		_, e = tx.Exec(`DELETE FROM source_suppliers WHERE account_id=? AND source=? AND site=? AND product_id=?`, account, source, site, product)
+		result, e = tx.Exec(`DELETE FROM source_suppliers WHERE account_id=? AND source=? AND site=? AND product_id=?`, account, source, site, product)
 	} else {
 		if e = tx.QueryRow(`SELECT 1 FROM suppliers WHERE id=? AND account_id=? AND platform=?`, supplier, account, source).Scan(&valid); e != nil {
-			return fmt.Errorf("请选择当前账户相同平台的卖家")
+			return false, fmt.Errorf("请选择当前账户相同平台的卖家")
 		}
-		_, e = tx.Exec(`INSERT INTO source_suppliers(account_id,source,site,product_id,supplier_id,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,source,site,product_id) DO UPDATE SET supplier_id=excluded.supplier_id,updated_at=excluded.updated_at`, account, source, site, product, supplier, time.Now().UTC().Format(time.RFC3339Nano))
+		result, e = tx.Exec(`INSERT INTO source_suppliers(account_id,source,site,product_id,supplier_id,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,source,site,product_id) DO UPDATE SET supplier_id=excluded.supplier_id,updated_at=excluded.updated_at WHERE source_suppliers.supplier_id <> excluded.supplier_id`, account, source, site, product, supplier, time.Now().UTC().Format(time.RFC3339Nano))
 	}
 	if e != nil {
-		return e
+		return false, e
 	}
-	return tx.Commit()
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return changed != 0, nil
 }
 
 func sourceSuppliers(db rowsQuerier, account string) (map[string]object, error) {

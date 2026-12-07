@@ -22,7 +22,11 @@ func TestConcurrentSupplierPurchasers(t *testing.T) {
 		t.Fatal(err)
 	}
 	alice := SupplierLease{Supplier: 91, UserID: 1, Username: "甲"}
-	bobID, err := SaveUser(ctx, db, 0, UserInput{Username: "乙", Password: "测试", Accounts: []string{account}})
+	role, err := SaveRole(ctx, db, 0, "采购员", []string{ProcurementPermission})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobID, err := SaveUser(ctx, db, 0, UserInput{RoleID: &role, Username: "乙", Password: "测试", Shops: []AssignedShop{addShopGrantFixture(t, db, account)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +110,7 @@ func TestMappingAndManualAssignmentRespectSupplierLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = AssignSupplier(db, 2, account, "1688", "CN", "100", 0); !errors.Is(err, ErrSupplierBusy) {
+	if _, err = AssignSupplier(db, 2, account, "1688", "CN", "100", 0); !errors.Is(err, ErrSupplierBusy) {
 		t.Fatal("source cleared", err)
 	}
 	if _, err = SaveProcurementMapping(db, 2, account, "100", 0, sampleMapping("黑色")); !errors.Is(err, ErrSupplierBusy) {
@@ -142,7 +146,7 @@ func TestRestartClearsSupplierPurchases(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if found, err := SupplierLeases(ctx, db, account); err != nil || len(found) != 0 {
+	if found, err := SupplierLeases(ctx, db, account, 1); err != nil || len(found) != 0 {
 		t.Fatalf("purchases after restart: %v, %v", found, err)
 	}
 	if _, err = AcquireSupplier(ctx, db, account, lease); !errors.Is(err, ErrSupplierLeaseLost) {
@@ -176,7 +180,7 @@ func TestSupplierCaptureDoesNotChangeProcurementState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before, err := SupplierLeases(context.Background(), db, account)
+	before, err := SupplierLeases(context.Background(), db, account, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,14 +209,14 @@ func TestSupplierCaptureDoesNotChangeProcurementState(t *testing.T) {
 	if unaffected != oldID {
 		t.Fatal("other product changed", unaffected)
 	}
-	after, err := SupplierLeases(context.Background(), db, account)
+	after, err := SupplierLeases(context.Background(), db, account, 1)
 	if err != nil || len(after) != len(before) {
 		t.Fatal(after, err)
 	}
 	for _, expected := range before {
 		found := false
 		for _, actual := range after {
-			if actual == expected {
+			if actual.SupplierLease == expected.SupplierLease {
 				found = true
 			}
 		}

@@ -2,22 +2,25 @@ import {observeOutbound} from './outbound.mjs';
 import {completeScope} from './scope-snapshot.mjs';
 // Use the site's own navigation so session headers and browser signatures stay native.
 export async function syncAll(s, pause = ms => new Promise(r=>setTimeout(r,ms))) {
- const snapshots=[],allSeen=new Set(),job=s.sync;
- let completed=await syncScope(s,pause,job.scope==='pending',allSeen,snapshots);
+ const snapshots=[],allSeen=new Set(),files=new Set(),job=s.sync;
+ let completed=await syncScope(s,pause,job.scope==='pending',allSeen,snapshots,files);
  if(job.scope==='all'&&completed){
   job.step='校准待处理订单范围';
   await pause(3000+Math.floor(Math.random()*2000));
-  completed=await syncScope(s,pause,true,allSeen,snapshots);
+  completed=await syncScope(s,pause,true,allSeen,snapshots,files);
  }
  if(!completed)return;
  try{
   if(job.cancel)throw new Error('已停止');
-  for(const snapshot of snapshots)await s.publishScope?.(snapshot);
+  const scopes={};
+  for(const snapshot of snapshots)scopes[snapshot.scope]=await s.publishScope(snapshot);
+  job.orderImport={files:[...files],scopes};
+  if(snapshots.length!==2)job.notice='已采集原始响应，但分页变化或重叠，未确认全部待处理范围；请再次同步。';
   job.state='completed';job.step='采集完成';
  }catch(e){job.state=job.cancel?'cancelled':'failed';job.error='保存完整订单范围失败：'+e.message}
  job.finishedAt=new Date().toISOString();
 }
-async function syncScope(s,pause,pending,allSeen,snapshots){
+async function syncScope(s,pause,pending,allSeen,snapshots,files){
  const job=s.sync;let page;let groupKey='';let completed=false;
  const check=()=>{if(job.cancel)throw new Error('已停止');if(!s.context)throw new Error('浏览器已关闭')};
  try {
@@ -47,6 +50,13 @@ async function syncScope(s,pause,pending,allSeen,snapshots){
    await Promise.all([...s.pending]);
    if((s.archiveFailures||0)!==failures||s.state==='archive_error')throw new Error(s.error);
    data.archiveFile=s.responseArchives?.get(response)?.filename;
+   if(!data.archiveFile)throw new Error('缺少本页订单归档');
+   files.add(data.archiveFile);
+   for(const chunk of outbound.responses){
+    const name=s.responseArchives.get(chunk)?.filename;
+    if(!name)throw new Error('缺少本页出货信息归档');
+    files.add(name);
+   }
    return data;
    } finally {outbound.stop()}
   }
@@ -77,7 +87,7 @@ async function syncScope(s,pause,pending,allSeen,snapshots){
    if(Number(data.page)!==1)throw new Error('起始页不是第一页');
    const seen=new Set();let scopePages=new Map();let previousTotal=Number(data.total),changed=false;
    const record=()=>{
-    scopePages.set(Number(data.page),data);
+    if(pending)scopePages.set(Number(data.page),data);
     if(Number(data.total)!==previousTotal){changed=true;job.notice='同步期间订单有变化，已按最新总数继续，结束后补扫；本次不是固定快照。'}
     previousTotal=Number(data.total);
     for(const p of data.packageList){if(!p.opOrderPackageId)throw new Error('包裹标识缺失');seen.add(String(p.opOrderPackageId));allSeen.add(String(p.opOrderPackageId))}
@@ -110,14 +120,17 @@ async function syncScope(s,pause,pending,allSeen,snapshots){
     if(pass===0&&changed&&job.pages>1){job.notice='订单动态变化或分页重叠，正在补扫一轮；持续变化的数据可能需要下次同步补齐。';continue}
     break;
    }
-   const snapshot=completeScope(pending?groupKey:'all',scopePages);if(snapshot)snapshots.push(snapshot);
-   else job.notice='已采集原始响应，但分页变化或重叠，未替换权威范围；请再次同步。';
+   if(pending){
+    const snapshot=completeScope(groupKey,scopePages);
+    if(snapshot)snapshots.push(snapshot);
+    else job.notice='已采集原始响应，但分页变化或重叠，未替换权威范围；请再次同步。';
+   }
    if(changed)job.notice='已完成分页及补扫。期间订单有变化，数据不是固定快照；后续同步继续更新补齐。';
    if(pending&&group===0){
     groupKey='';await pause(3000+Math.floor(Math.random()*2000));
     job.step='切换已出货分组';
     data=await capture(()=>page.locator('label').filter({has:page.locator('input[type=radio][value=hasPurchase]')}).click(),1);
-    if(!data.purchaseTab||data.purchaseTab==='waitPurchase')throw new Error('未能切换到已出货分组');
+    if(data.purchaseTab!=='hasPurchase')throw new Error('未能切换到已出货分组');
    }
   }
   await pause(3000);

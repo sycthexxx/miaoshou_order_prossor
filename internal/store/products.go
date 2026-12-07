@@ -11,23 +11,44 @@ func migrateProducts(db *sql.DB) error {
 	_, e := db.Exec(`CREATE TABLE IF NOT EXISTS shop_products(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id INTEGER NOT NULL REFERENCES accounts(id),platform TEXT NOT NULL,shop_id TEXT NOT NULL,platform_item_id TEXT NOT NULL,payload TEXT NOT NULL,captured_at TEXT NOT NULL,source_file TEXT NOT NULL,UNIQUE(account_id,platform,shop_id,platform_item_id));`)
 	return e
 }
-func saveProduct(tx *sql.Tx, account, at, file string, p object) error {
+func saveProduct(tx *sql.Tx, account, at, file string, p object) (OrderChanges, error) {
 	platform, shop, id := text(p["platform"]), text(p["shopId"]), text(p["platformItemId"])
 	if platform == "" || shop == "" || id == "" {
-		return fmt.Errorf("product identity missing")
+		return 0, fmt.Errorf("product identity missing")
 	}
 	// Missing sourceList is unknown, whereas an explicit empty array means no source.
 	if v, ok := p["sourceList"]; ok && v != nil {
 		if _, ok := v.([]any); !ok {
-			return fmt.Errorf("invalid sourceList")
+			return 0, fmt.Errorf("invalid sourceList")
 		}
 	}
 	raw, e := json.Marshal(p)
 	if e != nil {
-		return e
+		return 0, e
+	}
+	var before, oldAt string
+	e = tx.QueryRow("SELECT payload,captured_at FROM shop_products WHERE account_id=? AND platform=? AND shop_id=? AND platform_item_id=?", account, platform, shop, id).Scan(&before, &oldAt)
+	if e != nil && e != sql.ErrNoRows {
+		return 0, e
+	}
+	if oldAt > at {
+		return 0, nil
+	}
+	changes := OrderViewsChanged | ProcurementChanged
+	if before != string(raw) {
+		if before == "" {
+			before = "null"
+		}
+		changed, err := observedShopsChanged(tx, account, platform, before, string(raw), shop)
+		if err != nil {
+			return 0, err
+		}
+		if changed {
+			changes |= ShopMetadataChanged
+		}
 	}
 	_, e = tx.Exec(`INSERT INTO shop_products(account_id,platform,shop_id,platform_item_id,payload,captured_at,source_file) VALUES(?,?,?,?,?,?,?) ON CONFLICT(account_id,platform,shop_id,platform_item_id) DO UPDATE SET payload=excluded.payload,captured_at=excluded.captured_at,source_file=excluded.source_file WHERE excluded.captured_at>=shop_products.captured_at`, account, platform, shop, id, string(raw), at, file)
-	return e
+	return changes, e
 }
 
 type productKey struct{ platform, shop, id string }
@@ -72,7 +93,28 @@ func sourceState(p object) string {
 	return "available"
 }
 func Products(db *sql.DB, account, q string, page int, statuses ...string) (object, error) {
-	rows, e := db.Query(`SELECT id,payload,captured_at FROM shop_products WHERE account_id=? ORDER BY id DESC`, account)
+	return ProductsForUser(db, account, 0, q, page, statuses...)
+}
+
+func ProductsForUser(db *sql.DB, account string, userID int64, q string, page int, statuses ...string) (object, error) {
+	return ProductsForShop(db, account, userID, "", q, page, statuses...)
+}
+
+func ProductsForShop(db *sql.DB, account string, userID int64, shop, q string, page int, statuses ...string) (object, error) {
+	scope, args := "a.deleted=0", []any{}
+	if account != "" {
+		scope += " AND sp.account_id=?"
+		args = append(args, account)
+	}
+	if shop != "" {
+		scope += " AND sp.shop_id=?"
+		args = append(args, shop)
+	}
+	if userID != 0 {
+		scope += ` AND EXISTS (SELECT 1 FROM user_shops us WHERE us.user_id=? AND us.account_id=sp.account_id AND us.shop_id=sp.shop_id)`
+		args = append(args, userID)
+	}
+	rows, e := db.Query(`SELECT sp.id,sp.payload,sp.captured_at,sp.account_id,sp.shop_id FROM shop_products sp JOIN accounts a ON a.id=sp.account_id WHERE `+scope+` ORDER BY sp.id DESC`, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -85,8 +127,8 @@ func Products(db *sql.DB, account, q string, page int, statuses ...string) (obje
 	}
 	total := 0
 	for rows.Next() {
-		var id, raw, at string
-		if e = rows.Scan(&id, &raw, &at); e != nil {
+		var id, raw, at, owner, shopID string
+		if e = rows.Scan(&id, &raw, &at, &owner, &shopID); e != nil {
 			return nil, e
 		}
 		var p object
@@ -106,6 +148,8 @@ func Products(db *sql.DB, account, q string, page int, statuses ...string) (obje
 			continue
 		}
 		p["id"] = id
+		p["accountId"] = owner
+		p["shopId"] = shopID
 		p["capturedAt"] = at
 		p["sourceState"] = sourceState(p)
 		items = append(items, p)

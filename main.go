@@ -56,20 +56,6 @@ func main() {
 	} else {
 		log.Printf("已解析 %d 份本地响应", n)
 	}
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if _, e := store.ReplayArchives(db, dir, web.Decoder{}); e != nil {
-					log.Printf("本地响应解析失败: %v", e)
-				}
-			}
-		}
-	}()
 	api := server.NewWithRuntimeContext(ctx, db, dir, runtime, publicOrigin)
 	srv := &http.Server{Addr: env("ORDER_LISTEN", "0.0.0.0:17381"), Handler: api, ReadHeaderTimeout: 5 * time.Second}
 	go func() {

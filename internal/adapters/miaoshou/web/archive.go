@@ -44,6 +44,9 @@ func parse(raw []byte, key string) (*envelope, orders.Fields, error) {
 	if env.AccountID != key {
 		return nil, nil, fmt.Errorf("archive account mismatch")
 	}
+	if env.Status != 200 {
+		return nil, nil, nil
+	}
 	body, err := base64.StdEncoding.DecodeString(env.Body)
 	if err != nil {
 		return nil, nil, err
@@ -52,7 +55,7 @@ func parse(raw []byte, key string) (*envelope, orders.Fields, error) {
 	if err = orders.Decode(body, &data); err != nil {
 		return nil, nil, err
 	}
-	if env.Status != 200 || orders.Text(data["result"]) != "success" {
+	if orders.Text(data["result"]) != "success" {
 		return nil, nil, nil
 	}
 	return &env, data, nil
@@ -114,7 +117,8 @@ func (Decoder) DecodeScope(raw []byte, key string, read func(string) ([]byte, er
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, err
 	}
-	if m.Version != 1 || m.Account != key || m.Total < 0 || len(m.Archives) == 0 || len(m.IDs) != m.Total {
+	// History is cumulative. Older workers also wrote all-history manifests.
+	if m.Scope == "" || m.Scope == "all" || m.Version != 1 || m.Account != key || m.Total < 0 || len(m.Archives) == 0 || len(m.IDs) != m.Total {
 		return nil, nil
 	}
 	ids := []string{}
@@ -126,10 +130,13 @@ func (Decoder) DecodeScope(raw []byte, key string, read func(string) ([]byte, er
 		}
 		raw, err := read(name)
 		if err != nil {
-			return nil, nil
+			return nil, err
 		}
 		env, data, err := parse(raw, key)
-		if err != nil || env == nil || env.Endpoint != ListEndpoint || env.CapturedAt > m.At || RequestScope(env.RequestBody) != m.Scope {
+		if err != nil {
+			return nil, err
+		}
+		if env == nil || env.Endpoint != ListEndpoint || env.CapturedAt > m.At || RequestScope(env.RequestBody) != m.Scope {
 			return nil, nil
 		}
 		q, _ := url.ParseQuery(env.RequestBody)

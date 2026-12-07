@@ -22,14 +22,14 @@ func packingJobRoutes(ctx context.Context, mux *http.ServeMux, g *browserGateway
 		}()
 	}
 	mux.HandleFunc("GET /api/accounts/{id}/packing-jobs", func(w http.ResponseWriter, r *http.Request) {
-		jobs, err := repo.List(r.Context(), r.PathValue("id"))
+		jobs, err := repo.ListForUser(r.Context(), r.PathValue("id"), shopScopeUser(r))
 		if err != nil {
 			send(w, 500, map[string]string{"error": "读取任务失败"})
 			return
 		}
 		send(w, 200, jobs)
 	})
-	mux.HandleFunc("GET /api/accounts/{id}/packing-jobs/{job}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/accounts/{id}/packing-jobs/{job}", requirePackingJobShop(repo, func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("job"), 10, 64)
 		job, err := repo.Detail(r.Context(), r.PathValue("id"), id)
 		if err != nil {
@@ -37,7 +37,7 @@ func packingJobRoutes(ctx context.Context, mux *http.ServeMux, g *browserGateway
 			return
 		}
 		send(w, 200, job)
-	})
+	}))
 	mux.HandleFunc("POST /api/accounts/{id}/packing-jobs", func(w http.ResponseWriter, r *http.Request) {
 		account := r.PathValue("id")
 		if !store.Exists(g.db, account) {
@@ -55,7 +55,7 @@ func packingJobRoutes(ctx context.Context, mux *http.ServeMux, g *browserGateway
 		if in.Name == "" {
 			in.Name = "货源代打包"
 		}
-		candidates, supplierID, err := repo.CandidatesWithSupplier(account, in.SourceKey, in.Gifts)
+		candidates, supplierID, err := repo.CandidatesWithSupplierForUser(account, shopScopeUser(r), in.SourceKey, in.Gifts)
 		if err != nil {
 			send(w, 400, map[string]string{"error": err.Error()})
 			return
@@ -81,7 +81,7 @@ func packingJobRoutes(ctx context.Context, mux *http.ServeMux, g *browserGateway
 		}
 		send(w, 201, map[string]any{"id": id, "packages": len(items)})
 	})
-	mux.HandleFunc("GET /api/accounts/{id}/packing-jobs/{job}/rerun-preview", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/accounts/{id}/packing-jobs/{job}/rerun-preview", requirePackingJobShop(repo, func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("job"), 10, 64)
 		job, err := repo.RerunPreview(r.Context(), r.PathValue("id"), id)
 		if err != nil {
@@ -89,8 +89,8 @@ func packingJobRoutes(ctx context.Context, mux *http.ServeMux, g *browserGateway
 			return
 		}
 		send(w, 200, job)
-	})
-	mux.HandleFunc("POST /api/accounts/{id}/packing-jobs/{job}/rerun", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("POST /api/accounts/{id}/packing-jobs/{job}/rerun", requirePackingJobShop(repo, func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("job"), 10, 64)
 		var in store.PackingRerunInput
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
@@ -105,8 +105,8 @@ func packingJobRoutes(ctx context.Context, mux *http.ServeMux, g *browserGateway
 			return
 		}
 		send(w, 201, map[string]any{"id": created})
-	})
-	mux.HandleFunc("POST /api/accounts/{id}/packing-jobs/{job}/{action}", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("POST /api/accounts/{id}/packing-jobs/{job}/{action}", requirePackingJobShop(repo, func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("job"), 10, 64)
 		var in struct {
 			ItemID  int64            `json:"itemId"`
@@ -127,5 +127,23 @@ func packingJobRoutes(ctx context.Context, mux *http.ServeMux, g *browserGateway
 			return
 		}
 		send(w, 200, map[string]bool{"ok": true})
-	})
+	}))
+}
+
+func requirePackingJobShop(repo store.PackingJobs, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if userID := shopScopeUser(r); userID != 0 {
+			id, _ := strconv.ParseInt(r.PathValue("job"), 10, 64)
+			ok, err := repo.Visible(r.Context(), r.PathValue("id"), userID, id)
+			if err != nil {
+				send(w, 500, map[string]string{"error": "无法核对任务所属店铺"})
+				return
+			}
+			if !ok {
+				send(w, 404, map[string]string{"error": "任务不存在"})
+				return
+			}
+		}
+		next(w, r)
+	}
 }

@@ -74,9 +74,33 @@ type inspection struct {
 	ID              string
 	State           struct{ Running bool }
 	Config          struct{ Labels map[string]string }
+	HostConfig      struct{ Memory, MemorySwap int64 }
 	NetworkSettings struct {
 		Ports map[string][]struct{ HostIP, HostPort string }
 	}
+}
+
+func (d *Docker) owns(info inspection, key string) bool {
+	return info.Config.Labels["order-processor.account"] == key && info.Config.Labels["order-processor.data"] == d.DataDir
+}
+
+func (d *Docker) inspectAccount(ctx context.Context, key string) (inspection, error) {
+	name := d.Prefix + key
+	info, err := d.inspect(ctx, name)
+	if err == nil {
+		if !d.owns(info, key) {
+			return inspection{}, runtimeError("container_owner_mismatch", "同名容器不属于当前账户或数据目录")
+		}
+		return info, nil
+	}
+	b, err := d.run(ctx, "ps", "-a", "--filter", "name=^/"+name+"$", "--format", "{{.Names}}")
+	if err != nil {
+		return inspection{}, runtimeError("docker_unavailable", "Docker 不可用，请检查服务和运行权限")
+	}
+	if strings.TrimSpace(string(b)) != "" {
+		return inspection{}, runtimeError("container_inspection_failed", "无法读取已有浏览器容器")
+	}
+	return inspection{}, ErrNotStarted
 }
 
 func (d *Docker) inspect(ctx context.Context, name string) (inspection, error) {
@@ -117,27 +141,14 @@ func (d *Docker) resolve(ctx context.Context, key string, create, restart bool) 
 	lock.Lock()
 	defer lock.Unlock()
 	name := d.Prefix + key
-	info, e := d.inspect(ctx, name)
-	if e != nil {
-		// Distinguish an absent container from an unavailable Docker daemon.
-		b, listErr := d.run(ctx, "ps", "-a", "--filter", "name=^/"+name+"$", "--format", "{{.Names}}")
-		if listErr != nil {
-			return Target{}, runtimeError("docker_unavailable", "Docker 不可用，请检查服务和运行权限")
-		}
-		if strings.TrimSpace(string(b)) != "" {
-			return Target{}, runtimeError("container_inspection_failed", "无法读取已有浏览器容器")
-		}
-		if !create {
-			return Target{}, ErrNotStarted
-		}
+	info, e := d.inspectAccount(ctx, key)
+	if e != nil && (!errors.Is(e, ErrNotStarted) || !create) {
+		return Target{}, e
 	}
 	dir := filepath.Join(d.DataDir, "runtime", key)
 	tokenFile := filepath.Join(dir, "worker-token")
 	var token []byte
 	if e == nil {
-		if info.Config.Labels["order-processor.account"] != key || info.Config.Labels["order-processor.data"] != d.DataDir {
-			return Target{}, runtimeError("container_owner_mismatch", "同名容器不属于当前账户或数据目录")
-		}
 		if info.Config.Labels["order-processor.profile-layout"] != "container-v2" {
 			return Target{}, runtimeError("container_rebuild_required", "旧浏览器容器需要重建以挂载订单完整范围凭证目录；请先停止同步，保留全部数据目录后重建该账户容器")
 		}
@@ -176,7 +187,11 @@ func (d *Docker) resolve(ctx context.Context, key string, create, restart bool) 
 		} else if e != nil {
 			return Target{}, e
 		}
-		args := []string{"run", "-d", "--name", name, "--init", "--restart", "unless-stopped", "--label", "order-processor.account=" + key, "--label", "order-processor.data=" + d.DataDir, "--label", "order-processor.profile-layout=container-v2", "--shm-size", "1g", "--memory", "3g", "--cpus", "2", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "-p", "127.0.0.1::18080", "-p", "127.0.0.1::6080", "--env", "ORDER_ACCOUNT_KEY=" + key, "--env", "BROWSER_TOKEN_FILE=/data/runtime/" + key + "/worker-token"}
+		memory, err := d.savedMemory(key)
+		if err != nil {
+			return Target{}, err
+		}
+		args := []string{"run", "-d", "--name", name, "--init", "--restart", "unless-stopped", "--label", "order-processor.account=" + key, "--label", "order-processor.data=" + d.DataDir, "--label", "order-processor.profile-layout=container-v2", "--shm-size", "1g", "--memory", strconv.FormatInt(memory, 10), "--cpus", "2", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "-p", "127.0.0.1::18080", "-p", "127.0.0.1::6080", "--env", "ORDER_ACCOUNT_KEY=" + key, "--env", "BROWSER_TOKEN_FILE=/data/runtime/" + key + "/worker-token"}
 		args = append(args, d.mountArgs(key)...)
 		args = append(args, d.Image)
 		if _, e = d.run(ctx, args...); e != nil {
@@ -237,12 +252,9 @@ func (d *Docker) Stop(ctx context.Context, key string) error {
 	lock := d.lock(key)
 	lock.Lock()
 	defer lock.Unlock()
-	info, err := d.inspect(ctx, d.Prefix+key)
+	info, err := d.inspectAccount(ctx, key)
 	if err != nil {
 		return err
-	}
-	if info.Config.Labels["order-processor.account"] != key || info.Config.Labels["order-processor.data"] != d.DataDir {
-		return runtimeError("container_owner_mismatch", "同名容器不属于当前账户或数据目录")
 	}
 	if info.State.Running {
 		if _, err = d.run(ctx, "stop", info.ID); err != nil {

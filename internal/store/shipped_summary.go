@@ -35,7 +35,11 @@ type shippedFactory struct {
 }
 
 func ShippedSummary(db rowsQuerier, account string) ([]*shippedFactory, error) {
-	result, err := Orders(db, account, "", 1, math.MaxInt, "waitProcess", "hasPurchase")
+	return ShippedSummaryForUser(db, account, 0)
+}
+
+func ShippedSummaryForUser(db rowsQuerier, account string, userID int64) ([]*shippedFactory, error) {
+	result, err := OrdersForUser(db, account, userID, "", 1, math.MaxInt, "waitProcess", "hasPurchase")
 	if err != nil {
 		return nil, err
 	}

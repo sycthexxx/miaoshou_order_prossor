@@ -1,91 +1,204 @@
-import {test} from 'node:test';
+import {test,beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
-let receive,removed,nextID=10,configured='',relayResult={ok:true,result:{assigned:1,updated:0,retained:0,created:true,supplierName:'甲厂'}};
-let settings={account:"7",gifts:true};
+
+const origin='http://192.168.1.104:17381',url='https://detail.1688.com/offer/100.html';
 const local={},session={},tabs=new Map(),relays=[];
+let receive,removeTab,nextId,workbenchUser,offers,relayFailure,candidateReply;
+const snapshot=(account='1',quantity=4)=>({version:1,url,offerId:'100',account,title:'采购商品',createdAt:Date.now(),variants:[{spec:'黑色,M',quantity}]});
+const available=(account,name,quantity)=>({account,name,snapshot:snapshot(account,quantity)});
+function storage(data){
+ return {
+  get:async key=>{
+   if(key==null)return {...data};
+   const keys=typeof key==='string'?[key]:Array.isArray(key)?key:Object.keys(key);
+   return Object.fromEntries(keys.map(k=>[k,data[k]??(typeof key==='object'&&!Array.isArray(key)?key[k]:undefined)]));
+  },
+  set:async values=>Object.assign(data,values),
+  remove:async keys=>{for(const key of [keys].flat())delete data[key]}
+ };
+}
+function createTab(url,active=true){const tab={id:++nextId,url,status:'complete',active};tabs.set(tab.id,tab);return tab}
 globalThis.chrome={
- runtime:{getManifest:()=>({version:'0.1.8'}),onMessage:{addListener:fn=>{receive=fn}},onInstalled:{addListener:()=>{}},onStartup:{addListener:()=>{}}},
- storage:{local:{get:async()=>({...local,workbenchOrigin:configured}),set:async data=>Object.assign(local,data)},session:{get:async key=>({[key]:session[key]}),set:async data=>Object.assign(session,data),remove:async key=>{delete session[key]}}},
+ runtime:{id:'helper',getManifest:()=>({version:'test'}),onMessage:{addListener:fn=>{receive=fn}},onInstalled:{addListener(){}},onStartup:{addListener(){}}},
+ storage:{local:storage(local),session:storage(session),onChanged:{addListener(){}}},
  scripting:{executeScript:async()=>{}},
- tabs:{query:async()=>Array.from(tabs.values()),create:async data=>{const tab={id:++nextID,status:'complete',...data};tabs.set(tab.id,tab);return tab},get:async id=>{if(!tabs.has(id))throw Error('closed');return tabs.get(id)},update:async(id,data)=>Object.assign(tabs.get(id),data),remove:async id=>tabs.delete(id),onRemoved:{addListener:fn=>{removed=fn}},sendMessage:async(id,data,options)=>{relays.push({id,data,options});return data.type==="GET_PLUGIN_QUERY_SETTINGS"?{ok:true,result:settings}:relayResult}}
+ permissions:{contains:async()=>true},
+ tabs:{
+  query:async()=>Array.from(tabs.values()),
+  create:async({url,active})=>createTab(url,active),
+  get:async id=>{if(!tabs.has(id))throw Error('closed');return tabs.get(id)},
+  update:async(id,values)=>Object.assign(tabs.get(id),values),
+  remove:async id=>{tabs.delete(id);removeTab?.(id)},
+  onRemoved:{addListener:fn=>{removeTab=fn}},
+  sendMessage:async(id,message,options)=>{
+   relays.push({id,message,options});
+   if(message.type==='WORKBENCH_USER')return {ok:true,result:{id:workbenchUser}};
+   if(message.type==='GET_WORKSPACE_OFFERS')return {ok:true,result:{gifts:!!message.gifts,matches:offers}};
+   if(message.type==='GET_PURCHASE_OFFER'){
+    if(message.candidateGroup&&candidateReply)return candidateReply(message);
+    const match=offers.find(o=>o.account===message.account);
+    return {ok:true,result:{found:!!match?.snapshot,snapshot:match?.snapshot}};
+   }
+   return relayFailure||{ok:true,result:{assigned:1}};
+  }
+ }
 };
 await import('../../extensions/procurement-helper/background.js');
-const call=(message,sender)=>new Promise(resolve=>receive(message,sender,resolve));
-const payload={version:1,url:'https://detail.1688.com/offer/100.html',offerId:'100',account:'1',title:'产品',createdAt:new Date().toISOString(),variants:[{spec:'黑色,M',quantity:2}]};
-const opening=(url,account='1')=>{const tab={id:++nextID,url};tabs.set(tab.id,tab);return {tab,frameId:0,url}};
-const offerSender=id=>({tab:{id},frameId:0,url:payload.url});
-test('separate tab snapshots, exact offer check, trusted workbench only',async()=>{
- const sender=opening('http://127.0.0.1:17381/#/procurement');
- assert.equal((await call({type:'OPEN_PROCUREMENT',payload},sender)).ok,true);const tabA=nextID;
- assert.equal((await call({type:'OPEN_PROCUREMENT',payload:{...payload,account:'2',variants:[{spec:'黑色,M',quantity:9}]}},sender)).ok,true);
- const get=id=>call({type:'GET_PROCUREMENT'},offerSender(id));
- assert.equal((await get(tabA)).task.variants[0].quantity,2);assert.equal((await get(nextID)).task.variants[0].quantity,9);
- assert.equal((await get(tabA)).task.workbench,undefined);
- assert.equal((await call({type:'GET_PROCUREMENT'},{...offerSender(tabA),url:'https://detail.1688.com/offer/200.html'})).task,null);
- assert.equal((await call({type:'OPEN_PROCUREMENT',payload},{...sender,url:'https://evil.example'})).ok,false);
- assert.equal((await call({type:'OPEN_PROCUREMENT',payload},{...sender,frameId:1})).ok,false);
- removed(tabA);assert.equal((await get(tabA)).task,null);
+function setEmployee(id=17,token='employee-17'){
+ session.pluginSession={origin,token,user:{id,username:'员工'+id}};
+}
+beforeEach(()=>{
+ tabs.clear();relays.length=0;nextId=100;relayFailure=null;candidateReply=null;workbenchUser=17;
+ for(const storage of [local,session])for(const key of Object.keys(storage))delete storage[key];
+ Object.assign(local,{workbenchOrigin:origin,includeGifts:true});
+ setEmployee();offers=[available('1','甲账号',4),available('2','乙账号',12)];
 });
-test('LAN workstation connects explicitly and gets the same source snapshot without localhost fetch',async()=>{
- const sender=opening('http://192.168.1.104:17381/#/procurement');configured='';
- assert.equal((await call({type:'BRIDGE_STATUS'},sender)).ok,false);
- assert.equal((await call({type:'OPEN_PROCUREMENT',payload},sender)).ok,false);
- configured='http://192.168.1.104:17381';
- assert.equal((await call({type:'BRIDGE_STATUS'},sender)).version,'0.1.8');
- assert.equal((await call({type:'OPEN_PROCUREMENT',payload:{...payload,account:'9'}},sender)).ok,true);const offer=nextID;
- assert.equal((await call({type:'GET_PROCUREMENT'},offerSender(offer))).task.account,'9');
- const reply=await call({type:'REPORT_SUPPLIER',name:'甲厂',account:'999',productId:'999',origin:'http://localhost:17381'},offerSender(offer));
- assert.equal(reply.ok,true);const sent=relays.at(-1);
- assert.equal(sent.id,sender.tab.id);assert.equal(sent.data.origin,'http://192.168.1.104:17381');assert.equal(sent.data.account,'9');assert.equal(sent.data.productId,'100');assert.deepEqual(sent.options,{frameId:0});
- const count=relays.length;
- tabs.get(sender.tab.id).url='https://evil.example';assert.equal((await call({type:'REPORT_SUPPLIER',name:'甲厂'},offerSender(offer))).ok,false);assert.equal(relays.length,count);
- tabs.delete(sender.tab.id);assert.match((await call({type:'REPORT_SUPPLIER',name:'甲厂'},offerSender(offer))).error,/关闭/);assert.equal(relays.length,count);
-});
-test('supplier report never crosses offer tabs and exposes backend failure',async()=>{
- configured='http://192.168.1.104:17381';const sender=opening(configured+'/#/procurement');
- await call({type:'OPEN_PROCUREMENT',payload},sender);const offer=nextID,count=relays.length;
- assert.equal((await call({type:'REPORT_SUPPLIER',name:'甲厂'},{...offerSender(offer),url:'https://detail.1688.com/offer/200.html'})).ok,false);assert.equal(relays.length,count);
- relayResult={ok:false,error:'货源不属于当前账户'};assert.equal((await call({type:'REPORT_SUPPLIER',name:'甲厂'},offerSender(offer))).error,relayResult.error);
-});
+function sender(tab){return {id:chrome.runtime.id,frameId:0,tab,url:tab.url}}
+function call(message,sender){return new Promise(resolve=>receive(message,sender,resolve))}
+const lookup=(tab,params={})=>call({type:'GET_PROCUREMENT',...params},sender(tab));
+function writes(){return relays.filter(r=>['SAVE_CAPTURED_SUPPLIER','SAVE_SOURCE_STATUS','PUT_PURCHASE_MAPPING'].includes(r.message.type))}
+function handoff(tab,values={}){
+ return call({type:'OPEN_PROCUREMENT',payload:{...snapshot('1',2),shop:'shop1',gifts:false,...values}},sender(tab));
+}
 
-test('mapping load and save use original server/account/offer, preserve revision conflict',async()=>{
- configured='http://192.168.1.104:17381';const sender=opening(configured+'/#/procurement');
- await call({type:'OPEN_PROCUREMENT',payload:{...payload,account:'7'}},sender);const offer=nextID;
- relayResult={ok:true,result:{revision:3,mapping:{version:2,colors:{'浅咖啡':'浅咖'},skus:{}}}};
- const loaded=await call({type:'GET_PROCUREMENT_MAPPING',account:'999',origin:'http://localhost:17381'},offerSender(offer));
- assert.equal(loaded.result.revision,3);assert.deepEqual(relays.at(-1).data,{type:'GET_PURCHASE_MAPPING',origin:configured,account:'7',productId:'100'});
- relayResult={ok:false,status:409,error:'其他电脑已修改',result:{revision:4,mapping:{version:2,colors:{},skus:{}}}};
- const config={version:2,colors:{'浅咖啡':'浅咖'},skus:{}};
- const conflict=await call({type:'PUT_PROCUREMENT_MAPPING',revision:3,mapping:config,account:'999',productId:'200'},offerSender(offer));
- assert.equal(conflict.status,409);assert.equal(conflict.result.revision,4);assert.equal(relays.at(-1).data.account,'7');assert.equal(relays.at(-1).data.productId,'100');assert.deepEqual(relays.at(-1).data.mapping,config);
- const count=relays.length;assert.equal((await call({type:'GET_PROCUREMENT_MAPPING'},{...offerSender(offer),url:'https://detail.1688.com/offer/200.html'})).ok,false);assert.equal(relays.length,count);
+test('direct lookup uses assigned shops and requires a choice for shared offers; unavailable accounts cannot be selected',async()=>{
+ const offer=createTab(url);
+ offers=[available('1','甲账号',4),{account:'2',name:'乙账号',busy:true}];
+ const result=await lookup(offer);
+ assert.equal(result.ok,true);
+ assert.equal(result.task,null);
+ assert.deepEqual(result.choices.map(({account,name,busy})=>[account,name,!!busy]),[['1','甲账号',false],['2','乙账号',true]]);
+ assert.equal(result.choices.some(o=>o.snapshot),false);
+ const request=relays.find(r=>r.message.type==='GET_WORKSPACE_OFFERS');
+ assert.equal(request.message.origin,origin);
+ assert.equal(request.message.token,'employee-17');
+ assert.equal(request.message.gifts,true);
+ assert.deepEqual(request.options,{frameId:0});
+ for(const account of ['2','99'])assert.ok(!(await lookup(offer,{account})).task);
+ const picked=await lookup(offer,{account:'1'});
+ assert.equal(picked.task.account,'1');
+ assert.equal(picked.task.accountName,'甲账号');
+ assert.equal(picked.task.variants[0].quantity,4);
+ assert.ok(picked.task.taskId);
+ assert.equal(JSON.stringify(picked.task).includes('employee-17'),false);
+ const refreshed=await lookup(offer,{refresh:true});
+ assert.equal(refreshed.choices.length,2);
+ assert.ok(!(await call({type:'REPORT_SUPPLIER',name:'甲厂',taskId:picked.task.taskId},sender(offer))).ok);
+ assert.equal(writes().length,0);
 });
-
-test('direct lookup reads current server settings and automatically reopens a closed workbench',async()=>{
- configured='http://192.168.1.104:17381';
- tabs.clear();
- const offer=opening(payload.url);
- relayResult={ok:true,result:{found:true,snapshot:{...payload,account:'7'}}};
- const result=await call({type:'GET_PROCUREMENT'},offer);
- assert.equal(result.task.account,'7');
- assert.equal(relays.at(-1).data.gifts,true);
- const tab=tabs.get(relays.at(-1).id);
- assert.equal(tab.url,configured+'/#/procurement');
- assert.equal(tab.active,false);
- settings={account:'8',gifts:false};
- relayResult={ok:true,result:{found:false,createdAt:Date.now()}};
- const miss=await call({type:'GET_PROCUREMENT'},offer);
- assert.equal(miss.task,null);
- assert.match(miss.reason,/#8/);
- assert.equal(relays.at(-1).id,tab.id);
- assert.equal(relays.at(-1).data.gifts,false);
+test('single-match and empty results are limited to the employee query, with no global default account',async()=>{
+ const offer=createTab(url);
+ offers=[available('2','乙账号',12)];
+ const {task}=await lookup(offer);
+ assert.equal(task.account,'2');
+ assert.equal(task.direct,true);
+ assert.equal(task.variants[0].quantity,12);
+ offers=[];
+ const empty=await lookup(offer,{refresh:true});
+ assert.ok(!empty.task);
+ assert.ok(empty.reason);
+ assert.equal(relays.some(({message:m})=>m.type==='GET_PLUGIN_QUERY_SETTINGS'),false);
 });
-
-test('source status relay retains original account and offer while leaving supplier/mapping paths independent',async()=>{
- configured='http://192.168.1.104:17381';const sender=opening(configured+'/#/procurement');
- await call({type:'OPEN_PROCUREMENT',payload},sender);const offer=nextID;
- relayResult={ok:true,result:{sourceStatus:{state:'invalid',source:'manual'},retainedManual:true}};
- const r=await call({type:'REPORT_SOURCE_STATUS',state:'valid',reason:'可购买',account:'999',productId:'200'},offerSender(offer));
- assert.equal(r.result.retainedManual,true);assert.equal(relays.at(-1).data.type,'SAVE_SOURCE_STATUS');assert.equal(relays.at(-1).data.account,payload.account);assert.equal(relays.at(-1).data.productId,'100');
- const before=relays.length;assert.equal((await call({type:'REPORT_SOURCE_STATUS',state:'valid'},{...offerSender(offer),url:'https://detail.1688.com/offer/200.html'})).ok,false);assert.equal(relays.length,before);
+test('workbench handoff keeps the shop, gift and quantity selection and checks both logged-in identities',async()=>{
+ const workbench=createTab(origin+'/#/procurement');
+ const initial=await handoff(workbench);
+ assert.equal(initial.ok,true);
+ const offer=[...tabs.values()].find(t=>t.url===url);
+ const {task}=await lookup(offer);
+ assert.equal(task.account,'1');
+ assert.equal(task.variants[0].quantity,2);
+ const scope=relays.find(({message:m})=>m.type==='GET_PURCHASE_OFFER').message;
+ assert.equal(scope.shop,'shop1');
+ assert.equal(scope.gifts,false);
+ assert.equal(scope.token,'employee-17');
+ assert.equal(relays.find(({message:m})=>m.type==='WORKBENCH_USER').message.token,undefined);
+ workbenchUser=29;
+ assert.equal((await handoff(workbench)).ok,false);
+ const other=createTab('http://127.0.0.1:17381/#/procurement');
+ assert.equal((await handoff(other)).ok,false);
+ assert.equal((await call({type:'OPEN_PROCUREMENT',payload:snapshot()},{...sender(workbench),frameId:1})).ok,false);
+});
+test('candidate handoff pins only its 18 units to that tab and rejects changed leases and legacy responses',async()=>{
+ const workbench=createTab(origin+'/#/procurement');
+ const candidateGroup='unresolved:多个候选货源，待确认:["tiktok","4","p123"]';
+ const candidateKey='1688:100';
+ const batch={...snapshot('1',18),candidateGroup,candidateKey,leaseId:73};
+ // An unrelated resolved group for the same offer can never validate this selection.
+ offers=[available('1','甲账号',40)];
+ assert.equal((await handoff(workbench,batch)).ok,false);
+ for(const invalid of [{leaseId:0},{leaseId:undefined},{candidateGroup:null},{candidateKey:undefined}]){
+  assert.equal((await handoff(workbench,{...batch,...invalid})).ok,false);
+ }
+ candidateReply=()=>({ok:true,result:{found:true,snapshot:{...batch,candidateKey:'other:100'}}});
+ assert.equal((await handoff(workbench,batch)).ok,false);
+ assert.equal(tabs.size,1);
+ candidateReply=m=>{
+  assert.equal(m.shop,'shop1');assert.equal(m.gifts,false);
+  assert.equal(m.candidateGroup,candidateGroup);assert.equal(m.candidateKey,candidateKey);assert.equal(m.leaseId,73);
+  return {ok:true,result:{found:true,snapshot:batch}};
+ };
+ assert.equal((await handoff(workbench,batch)).ok,true);
+ const pinned=[...tabs.values()].find(t=>t.url===url);
+ const {task}=await lookup(pinned);
+ assert.equal(task.candidateGroup,candidateGroup);assert.equal(task.candidateKey,candidateKey);assert.equal(task.leaseId,73);
+ assert.deepEqual(task.variants,[{spec:'黑色,M',quantity:18}]);
+ const independent=await lookup(createTab(url));
+ assert.equal(independent.task.variants[0].quantity,40);
+ assert.equal(independent.task.candidateGroup,undefined);
+ candidateReply=()=>({ok:false,status:409,error:'厂家操作权已结束'});
+ for(const type of ['GET_PROCUREMENT','CHECK_PROCUREMENT_TASK','REPORT_SUPPLIER','GET_PROCUREMENT_MAPPING','PUT_PROCUREMENT_MAPPING','REPORT_SOURCE_STATUS']){
+  const result=await call({type,taskId:task.taskId,name:'甲厂'},sender(pinned));
+  assert.equal(result.ok,false);
+  assert.match(result.error,/操作权/);
+ }
+ assert.equal(writes().length,0);
+});
+test('writes stay with the selected offer and reject closed, renewed and signed-out tasks',async()=>{
+ const offer=createTab(url);
+ const first=await lookup(offer,{account:'1'});
+ const second=await lookup(offer,{account:'2'});
+ const report=(taskId,identity=sender(offer))=>call({type:'REPORT_SUPPLIER',taskId,name:'乙厂',productId:'777',origin:'https://example.invalid'},identity);
+ const otherTab=createTab(url);
+ await lookup(otherTab,{account:'1'});
+ assert.equal((await report(second.task.taskId,sender(otherTab))).ok,false);
+ assert.equal((await report(first.task.taskId)).ok,false);
+ assert.equal((await report(second.task.taskId,{...sender(offer),url:'https://detail.1688.com/offer/200.html'})).ok,false);
+ assert.equal((await report(second.task.taskId,{...sender(offer),frameId:1})).ok,false);
+ assert.equal(writes().length,0);
+ assert.equal((await report(second.task.taskId)).ok,true);
+ assert.equal(writes()[0].message.account,'2');
+ assert.equal(writes()[0].message.productId,'100');
+ assert.equal(writes()[0].message.token,'employee-17');
+ setEmployee(29,'employee-29');
+ assert.equal((await report(second.task.taskId)).ok,false);
+ delete session.pluginSession;
+ assert.ok(!(await lookup(offer)).task);
+ assert.equal((await report(second.task.taskId)).ok,false);
+ assert.equal(writes().length,1);
+});
+test('mapping conflicts and source-status updates use the selected account and task',async()=>{
+ const offer=createTab(url);
+ const {task}=await lookup(offer,{account:'2'});
+ const send=(type,fields={})=>call({type,taskId:task.taskId,...fields},sender(offer));
+ for(const type of ['GET_PROCUREMENT_MAPPING','PUT_PROCUREMENT_MAPPING','REPORT_SOURCE_STATUS']){
+  assert.equal((await send(type,{taskId:'obsolete'})).ok,false);
+ }
+ await send('GET_PROCUREMENT_MAPPING');
+ assert.equal(relays.at(-1).message.type,'GET_PURCHASE_MAPPING');
+ const mapping={version:2,colors:{'浅咖啡':'浅咖'},skus:{}};
+ relayFailure={ok:false,status:409,error:'其他电脑已修改',result:{revision:4,mapping}};
+ const result=await send('PUT_PROCUREMENT_MAPPING',{revision:3,mapping});
+ assert.equal(result.status,409);
+ assert.equal(result.result.revision,4);
+ assert.equal(relays.at(-1).message.account,'2');
+ assert.deepEqual(relays.at(-1).message.mapping,mapping);
+ relayFailure=null;
+ await send('REPORT_SOURCE_STATUS',{state:'invalid',reason:'货源已下架'});
+ const stored=relays.at(-1).message;
+ assert.equal(stored.type,'SAVE_SOURCE_STATUS');
+ assert.equal(stored.state,'invalid');
+ assert.equal(stored.productId,'100');
+ assert.equal(stored.account,'2');
+ await chrome.tabs.remove(offer.id);
+ assert.equal((await send('GET_PROCUREMENT_MAPPING')).ok,false);
 });

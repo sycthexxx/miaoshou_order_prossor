@@ -17,7 +17,10 @@ import (
 
 type browserGate struct {
 	sync.Mutex
-	desktop bool
+	desktop        bool
+	desktopUser    string
+	reservation    *desktopReservation
+	desktopUpdates map[chan struct{}]struct{}
 }
 type accountBrowserRuntime interface {
 	browser.Runtime
@@ -26,10 +29,12 @@ type accountBrowserRuntime interface {
 }
 
 type browserGateway struct {
-	db      *sql.DB
-	runtime accountBrowserRuntime
-	client  *http.Client
-	gates   sync.Map
+	db           *sql.DB
+	runtime      accountBrowserRuntime
+	client       *http.Client
+	gates        sync.Map
+	dataDir      string
+	importedJobs sync.Map // account ID to last verified collection result
 
 	packingMu sync.Mutex
 }
@@ -72,10 +77,10 @@ func (g *browserGateway) action(action string) http.HandlerFunc {
 		} else if action != "status" {
 			gate.Lock()
 			defer gate.Unlock()
-			if gate.desktop && action != "stop-sync" {
-				send(w, 409, map[string]string{"error": "请先关闭该账户的远程桌面，再操作浏览器或启动同步"})
-				return
-			}
+		}
+		if action != "status" && action != "stop-sync" && gate.desktopBusy() {
+			send(w, 409, map[string]string{"error": "请先关闭该账户的远程桌面，再操作浏览器或启动同步"})
+			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
 		defer cancel()
@@ -105,6 +110,18 @@ func (g *browserGateway) action(action string) http.HandlerFunc {
 			send(w, 503, map[string]string{"error": message, "errorCode": code, "browserMode": "docker"})
 			return
 		}
+		user := currentUser(r)
+		if action == "stop-sync" && user.RoleID != 0 && !user.IsAdmin {
+			code, state, err := g.call(ctx, target, key, "GET", "status")
+			if err != nil || code != http.StatusOK {
+				send(w, 503, map[string]string{"error": "无法读取当前同步任务"})
+				return
+			}
+			if job, ok := state["sync"].(map[string]any); ok && job["state"] == "running" && !canManageSync(user, job) {
+				send(w, 403, map[string]string{"error": "当前角色不能停止此同步任务"})
+				return
+			}
+		}
 		status, data, e := g.call(ctx, target, key, r.Method, workerAction)
 		if restart && (e != nil || status != 200 || data["state"] == "closed" || data == nil) {
 			send(w, 503, map[string]string{"error": "容器已重启，浏览器未打开，请点击「打开远程浏览器」重试", "browserMode": "docker"})
@@ -115,13 +132,34 @@ func (g *browserGateway) action(action string) http.HandlerFunc {
 			return
 		}
 		data["browserMode"] = "docker"
+		if !user.IsAdmin {
+			if action != "status" || !user.has("order-notifications") || r.URL.Query().Get("management") == "1" {
+				delete(data, "orderEvents")
+			}
+			if job, ok := data["sync"].(map[string]any); ok && !canManageSync(user, job) {
+				delete(data, "sync")
+			}
+		}
+		if job, ok := data["sync"].(map[string]any); ok && job["checkOrderImport"] == true {
+			delete(job, "checkOrderImport")
+			if started, ok := job["startedAt"].(string); ok && job["state"] == "completed" {
+				job["importState"] = g.orderImportState(ctx, id, key, started)
+			}
+		}
 		if target.Desktop != nil {
-			data["desktopURL"] = "/desktop/" + id + "/vnc.html?autoconnect=1&resize=scale&path=desktop/" + id + "/websockify"
+			data["desktopURL"] = desktopURL(id)
 		}
 		send(w, status, data)
 	}
 }
-func (g *browserGateway) desktop(w http.ResponseWriter, r *http.Request) {
+
+func canManageSync(user loginUser, job map[string]any) bool {
+	if job["scope"] == "products" {
+		return employeeRouteAllowed(user, "POST /api/accounts/{id}/sync-products")
+	}
+	return employeeRouteAllowed(user, "POST /api/accounts/{id}/sync-pending")
+}
+func (g *browserGateway) desktop(w http.ResponseWriter, r *http.Request, auth *authentication) {
 	id := r.PathValue("id")
 	if !store.Exists(g.db, id) {
 		http.NotFound(w, r)
@@ -138,23 +176,47 @@ func (g *browserGateway) desktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		gate := g.gate(id)
-		gate.Lock()
-		if gate.desktop {
-			gate.Unlock()
-			http.Error(w, "该账户远程桌面已被占用", 409)
+		if r.PathValue("path") != "websockify" {
+			http.NotFound(w, r)
 			return
 		}
-		code, state, e := g.call(r.Context(), target, store.StorageKey(g.db, id), "GET", "status")
+		gate := g.gate(id)
+		if !gate.TryLock() {
+			http.Error(w, "账户浏览器正在执行其他操作，请稍后连接", 409)
+			return
+		}
+		if gate.desktop || (gate.reservation != nil &&
+			(!gate.reservation.ready || gate.reservation.session != desktopSessionCookie(r))) {
+			message := gate.desktopBusyMessage()
+			gate.Unlock()
+			http.Error(w, message, 409)
+			return
+		}
+		probe, stop := context.WithTimeout(r.Context(), 5*time.Second)
+		code, state, e := g.call(probe, target, store.StorageKey(g.db, id), "GET", "status")
+		stop()
 		job, _ := state["sync"].(map[string]any)
 		if e != nil || code != 200 || job["state"] == "running" {
 			gate.Unlock()
 			http.Error(w, "同步中或浏览器不可用，请稍后连接", 409)
 			return
 		}
+		gate.reservation = nil
 		gate.desktop = true
+		gate.desktopUser = currentUser(r).Username
+		gate.notifyDesktopLocked()
 		gate.Unlock()
-		defer func() { gate.Lock(); gate.desktop = false; gate.Unlock() }()
+		defer func() {
+			gate.Lock()
+			gate.desktop = false
+			gate.desktopUser = ""
+			gate.notifyDesktopLocked()
+			gate.Unlock()
+		}()
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		r = r.WithContext(ctx)
+		go monitorDesktopSession(r, auth, id, cancel)
 	}
 	proxy := &httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(target.Desktop)

@@ -34,7 +34,11 @@ func (s PackingJobs) Candidates(account, source string, gifts bool) ([]packing.C
 
 // Resolve the supplier from the same account-scoped report as the selected lines.
 func (s PackingJobs) CandidatesWithSupplier(account, source string, gifts bool) ([]packing.Candidate, int64, error) {
-	report, err := Procurement(s.DB, account, gifts)
+	return s.CandidatesWithSupplierForUser(account, 0, source, gifts)
+}
+
+func (s PackingJobs) CandidatesWithSupplierForUser(account string, userID int64, source string, gifts bool) ([]packing.Candidate, int64, error) {
+	report, err := ProcurementForUser(s.DB, account, userID, gifts)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -99,7 +103,26 @@ func (s PackingJobs) create(ctx context.Context, account string, in packing.Batc
 	}
 
 	if lease != nil {
-		report, err := Procurement(tx, account, in.Gifts)
+		var admin bool
+		if err := tx.QueryRowContext(ctx, "SELECT is_admin FROM app_users WHERE id=?", lease.UserID).Scan(&admin); err != nil {
+			return 0, err
+		}
+		var userID int64
+		if !admin {
+			userID = lease.UserID
+			predicate, args := PackageShopScope(userID)
+			for _, item := range items {
+				var allowed bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM packages p WHERE p.account_id=? AND p.package_id=? AND `+
+					predicate+`)`, append([]any{account, item.Request.PackageID}, args...)...).Scan(&allowed); err != nil {
+					return 0, err
+				}
+				if !allowed {
+					return 0, errors.New("包裹不在已分配店铺范围内")
+				}
+			}
+		}
+		report, err := ProcurementForUser(tx, account, userID, in.Gifts)
 		if err != nil {
 			return 0, err
 		}
@@ -169,7 +192,12 @@ func (s PackingJobs) create(ctx context.Context, account string, in packing.Batc
 	return id, tx.Commit()
 }
 func (s PackingJobs) List(ctx context.Context, account string) ([]packing.Job, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,name,source_key,state,interval_seconds,created_at,updated_at FROM packing_jobs WHERE account_id=? ORDER BY id DESC`, account)
+	return s.ListForUser(ctx, account, 0)
+}
+
+func (s PackingJobs) ListForUser(ctx context.Context, account string, userID int64) ([]packing.Job, error) {
+	scope, args := packingJobShopScope(userID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,name,source_key,state,interval_seconds,created_at,updated_at FROM packing_jobs j WHERE account_id=? AND `+scope+` ORDER BY id DESC`, append([]any{account}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -215,6 +243,25 @@ func (s PackingJobs) List(ctx context.Context, account string) ([]packing.Job, e
 		jobs[i].PackingInfos = infos
 	}
 	return jobs, nil
+}
+
+// Controls such as retry and cancel operate on an entire task.
+func packingJobShopScope(userID int64) (string, []any) {
+	if userID == 0 {
+		return "1", nil
+	}
+	packageScope, args := PackageShopScope(userID)
+	return `EXISTS (SELECT 1 FROM packing_job_items i WHERE i.job_id=j.id)
+	 AND NOT EXISTS (SELECT 1 FROM packing_job_items i WHERE i.job_id=j.id AND NOT EXISTS (
+	  SELECT 1 FROM packages p WHERE p.account_id=j.account_id AND p.package_id=i.package_id AND ` + packageScope + `))`, args
+}
+
+func (s PackingJobs) Visible(ctx context.Context, account string, userID, jobID int64) (bool, error) {
+	scope, args := packingJobShopScope(userID)
+	var allowed bool
+	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM packing_jobs j WHERE account_id=? AND id=? AND `+
+		scope+`)`, append([]any{account, jobID}, args...)...).Scan(&allowed)
+	return allowed, err
 }
 func (s PackingJobs) Detail(ctx context.Context, account string, id int64) (packing.Job, error) {
 	var j packing.Job
