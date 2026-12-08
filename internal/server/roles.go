@@ -176,7 +176,11 @@ func canAssignRole(r *http.Request, db *sql.DB, actor loginUser, roleID int64) b
 
 func employeeRouteAllowed(u loginUser, pattern string) bool {
 	switch pattern {
+	case collectPresenceRoute, collectClickRoute:
+		return u.has("procurement")
 	case "POST /api/logout", "GET /api/session", "GET /api/accounts":
+		return true
+	case "GET /api/workspace/procurement-plugin", "GET /api/workspace/procurement-plugin/download":
 		return true
 	case "GET /api/workspace/host-metrics/ws":
 		return u.has("host-metrics")
@@ -192,7 +196,10 @@ func employeeRouteAllowed(u loginUser, pattern string) bool {
 		return u.has("roles")
 	case "GET /api/workspace/gmv-notifications", "PUT /api/workspace/gmv-notifications", "POST /api/workspace/gmv-notifications/send":
 		return u.has("gmv-notifications")
-	case "POST /api/accounts", "PUT /api/accounts/{id}", "DELETE /api/accounts/{id}",
+	case "GET /api/accounts/{id}/collect-box/items", "GET /api/accounts/{id}/collect-box":
+		return u.hasAny("products", "accounts")
+	case "POST /api/accounts/{id}/collect-box", "PUT /api/accounts/{id}/collect-box",
+		"POST /api/accounts", "PUT /api/accounts/{id}", "DELETE /api/accounts/{id}",
 		"GET /api/accounts/{id}/docker-memory", "PUT /api/accounts/{id}/docker-memory",
 		"POST /api/accounts/{id}/login", "POST /api/accounts/{id}/close", "POST /api/accounts/{id}/restart-container":
 		return u.has("accounts")

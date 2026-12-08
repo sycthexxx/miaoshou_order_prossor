@@ -1,4 +1,6 @@
+import CollectBoxView from './views/CollectBoxView.js';
 import HostMetrics from './components/HostMetrics.js';
+import PluginDownload from './components/PluginDownload.js';
 import SessionGate from './components/SessionGate.js';
 import UsersView from './views/UsersView.js';
 import RolesView from './views/RolesView.js';
@@ -29,7 +31,7 @@ import ProductsView from './views/ProductsView.js';
 import './style.css';
 import './controls.css';
 import './session.css';
-const Workspace={props:['user','api','sessionBusy'],emits:['logout'],components:{SettlementTaxView,ProductPricingView,ShopOperationsView,NonShopCostsView,CostNamesView,SettlementAnalysisView,SettlementsView,SettlementImport,HostMetrics,UsersView,RolesView,ShopsView,DailySalesView,GMVNotificationsView,OrderSyncNotifications,OrderSyncControls,ShipmentStatsView,ShippedSummaryView,TasksView,OrdersView,AccountsView,ArchivesView,ProcurementView,ProductsView,SuppliersView},setup(props){
+const Workspace={props:['user','api','sessionBusy'],emits:['logout'],components:{PluginDownload,CollectBoxView,SettlementTaxView,ProductPricingView,ShopOperationsView,NonShopCostsView,CostNamesView,SettlementAnalysisView,SettlementsView,SettlementImport,HostMetrics,UsersView,RolesView,ShopsView,DailySalesView,GMVNotificationsView,OrderSyncNotifications,OrderSyncControls,ShipmentStatsView,ShippedSummaryView,TasksView,OrdersView,AccountsView,ArchivesView,ProcurementView,ProductsView,SuppliersView},setup(props){
  provide('order-notice-host',shallowRef(null));
  const api=props.api;
  const home='daily-sales';
@@ -37,6 +39,7 @@ const Workspace={props:['user','api','sessionBusy'],emits:['logout'],components:
   {id:home,label:'销售 GMV',icon:'▥'},
   {id:'order-processing',label:'订单处理',icon:'▤',children:[
    {id:'products',label:'店铺产品',icon:'▧'},
+   {id:'collect-box',label:'采集箱同步',icon:'▤',anyOf:['products','accounts']},
    {id:'procurement',label:'采购汇总',icon:'▦'},
    {id:'shipped-summary',label:'已出货汇总',icon:'▤'},
    {id:'tasks',label:'任务管理',icon:'☷'},
@@ -324,7 +327,7 @@ const Workspace={props:['user','api','sessionBusy'],emits:['logout'],components:
   </div>
  </div>
 </nav></aside>
-<div class="workspace" :class="{'orders-workspace':route==='orders'}"><header class="topbar"><div class="breadcrumb">工作空间 <span>/</span> <template v-if="currentGroup">{{currentGroup.label}} <span>/</span> </template><b>{{current?.label||'权限'}}</b></div><div class="topbar-actions"><div v-if="shopView" class="account-picker"><label for="shop-select">店铺</label><select id="shop-select" v-model="selectedShop" @change="selectShop"><option value="">{{route==='settlements'&&settlementShopGroup?'此组店铺':'全部授权店铺'}}</option><option v-if="linkedOrderShops!==null" value="linked-shops">GMV 对应店铺（{{linkedShopRefs.length}} 家）</option><option v-if="shopScope.account&&!shopScope.shop" :value="selectedShop">{{accounts.find(a=>a.id===shopScope.account)?.name||shopScope.account}} · 全部店铺</option><option v-for="shop in shops" :key="shopKey(shop.accountId,shop.shopId)" :value="shopKey(shop.accountId,shop.shopId)">{{shop.alias||shop.name||'店铺 '+shop.shopId}}</option></select></div><HostMetrics v-if="can('host-metrics')"/><div class="session-user"><strong :title="user.username">{{user.username}}</strong><button class="secondary" type="button" :disabled="sessionBusy" @click="$emit('logout')">退出登录</button></div></div></header><main><div v-if="route==='no-access'" class="empty">当前角色尚未分配可访问的页面，请联系管理员。</div><div v-else-if="!accounts.length && !['accounts','shops','users','roles','daily-sales','gmv-notifications','cost-names','shop-operations','non-shop-costs','product-pricing'].includes(route)" class="empty">{{user.isAdmin?'请先在妙手账号管理添加账户。':'暂无已分配的店铺，请联系管理员。'}}<p v-if="error" role="alert">{{error}}</p></div><template v-else><OrderSyncControls :mutate="statusFeed.mutate" :states="states" :status-errors="statusErrors" :accounts="accounts" :visible="showSyncControls" :products="route==='products'" :show-full="route==='orders'"/>
+<div class="workspace" :class="{'orders-workspace':route==='orders'}"><header class="topbar"><div class="breadcrumb">工作空间 <span>/</span> <template v-if="currentGroup">{{currentGroup.label}} <span>/</span> </template><b>{{current?.label||'权限'}}</b></div><div class="topbar-actions"><div v-if="shopView" class="account-picker"><label for="shop-select">店铺</label><select id="shop-select" v-model="selectedShop" @change="selectShop"><option value="">{{route==='settlements'&&settlementShopGroup?'此组店铺':'全部授权店铺'}}</option><option v-if="linkedOrderShops!==null" value="linked-shops">GMV 对应店铺（{{linkedShopRefs.length}} 家）</option><option v-if="shopScope.account&&!shopScope.shop" :value="selectedShop">{{accounts.find(a=>a.id===shopScope.account)?.name||shopScope.account}} · 全部店铺</option><option v-for="shop in shops" :key="shopKey(shop.accountId,shop.shopId)" :value="shopKey(shop.accountId,shop.shopId)">{{shop.alias||shop.name||'店铺 '+shop.shopId}}</option></select></div><HostMetrics v-if="can('host-metrics')"/><PluginDownload :api="api" :is-admin="user.isAdmin"/><div class="session-user"><strong :title="user.username">{{user.username}}</strong><button class="secondary" type="button" :disabled="sessionBusy" @click="$emit('logout')">退出登录</button></div></div></header><main><div v-if="route==='no-access'" class="empty">当前角色尚未分配可访问的页面，请联系管理员。</div><div v-else-if="!accounts.length && !['accounts','shops','users','roles','daily-sales','gmv-notifications','cost-names','shop-operations','non-shop-costs','product-pricing'].includes(route)" class="empty">{{user.isAdmin?'请先在妙手账号管理添加账户。':'暂无已分配的店铺，请联系管理员。'}}<p v-if="error" role="alert">{{error}}</p></div><template v-else><OrderSyncControls :mutate="statusFeed.mutate" :states="states" :status-errors="statusErrors" :accounts="accounts" :visible="showSyncControls" :products="route==='products'" :show-full="route==='orders'"/>
 <div v-if="error" class="error" role="alert">{{error}}</div>
 <OrdersView v-if="route==='orders'" :key="linkedOrderShops??selectedShop" :accounts="scopeAccounts" :shop-label="shopLabel" :api="api" :status="orderStatus" :purchase-tab="purchaseTab" :counts="orderCounts" @filter="filterOrders" :orders="orders" :total="total" :sales-order-count="salesOrderCount" :paid-date="paidDate" :sales-status="salesStatus" :page="page" :loading="loading" v-model:query="query" @search="search" @turn="turn" @submitted="refresh" @tracking-updated="ordersChanged"/>
 <div v-else-if="route==='shipped-summary'" class="workspace-account-list">
@@ -339,6 +342,7 @@ const Workspace={props:['user','api','sessionBusy'],emits:['logout'],components:
  <template v-if="can('settlement-import')" #upload="{ refresh }"><SettlementImport :shop-label="shopLabel" :api="api" :revisions="settlementRevisions" @imported="refresh"/></template>
 </SettlementsView>
 <SettlementAnalysisView v-else-if="route==='settlement-analysis'" :scope="shopScope" :shop-label="shopLabel" :api="api" :ledger-revision="settlementLedgerRevision"/>
+<CollectBoxView v-else-if="route==='collect-box'" :accounts="accounts" :api="api" :can-sync="can('accounts')"/>
 <SettlementTaxView v-else-if="route==='settlement-tax'||route==='settlement-freight'" :key="route" :freight="route==='settlement-freight'" :scope="shopScope" :api="api" :ledger-revision="settlementLedgerRevision"/>
 <ProductPricingView v-else-if="route==='product-pricing'"/>
 <ShopOperationsView v-else-if="route==='shop-operations'" :api="api" :shop-label="shopLabel"/>

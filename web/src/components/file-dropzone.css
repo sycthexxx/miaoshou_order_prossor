@@ -1,0 +1,7 @@
+.file-dropzone {
+ display:flex;align-items:center;flex-wrap:wrap;gap:12px;min-height:92px;
+ padding:14px 16px;border:1px dashed #b5cece;border-radius:10px;background:#f6faf9
+}
+.file-dropzone.dragging {border-color:#087d79;background:#e8f5f3}
+.file-dropzone-copy {display:grid;gap:4px;flex:1 1 175px;min-width:0;font-size:13px;overflow-wrap:anywhere}
+.file-dropzone-copy small {color:var(--muted);font-size:12px}

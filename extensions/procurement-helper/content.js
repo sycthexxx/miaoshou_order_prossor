@@ -2,6 +2,15 @@
  if(globalThis.__opProcurementPanel)return;globalThis.__opProcurementPanel=true;
  const {offerId,comparison,reconcile,quantityTracker,normalize}=OPProcurement,{scan,activeLabels,pageOptions,skuOptionAt,skuImageSources,operatedSpec,fillSkuQuantity}=OPProcurementDOM;
  const currentOffer=offerId(location.href);if(!currentOffer)return;
+ let clickFeedback=null,clickMessage='';
+ globalThis.OPCollectClick?.observe(async()=>{
+  if(offerId(location.href)!==currentOffer)return;
+  try{
+   const result=await chrome.runtime.sendMessage({type:'RECORD_COLLECT_CLICK',id:crypto.randomUUID()});
+   clickMessage=result?.ok?'已记录你的采集点击。':result?.error||'采集点击记录失败。';
+  }catch{clickMessage='采集点击记录失败，请检查插件连接。'}
+  if(clickFeedback)clickFeedback.textContent=clickMessage;
+ });
  let active;
  function query(options={}){
   active?.abort();
@@ -56,6 +65,60 @@
  const connectionTools=make('div','tools'),settings=make('button','','插件设置'),retryLookup=make('button','','重新查询');
  settings.onclick=()=>void chrome.runtime.sendMessage({type:'OPEN_PLUGIN_SETTINGS'});
  retryLookup.onclick=()=>query({refresh:true});
+ if(typeof chrome.runtime.connect==='function'){
+  const status=make('p','notice','正在查询采集记录…'),recent=make('ul','meta'),clicks=make('ul','meta');
+  const feedback=make('p','note',clickMessage);
+  feedback.setAttribute('aria-live','polite');
+  clickFeedback=feedback;
+  signal.addEventListener('abort',()=>{if(clickFeedback===feedback)clickFeedback=null},{once:true});
+  status.setAttribute('role','status');
+  body.append(status,recent,clicks,feedback);
+  let port,retry,disabled=false;
+  function leave(){
+   clearTimeout(retry);
+   const previous=port;
+   port=null;
+   previous?.disconnect();
+  }
+  function join(){
+   leave();
+   if(signal.aborted||disabled||document.hidden)return;
+   const current=chrome.runtime.connect({name:'collect-presence'});
+   port=current;
+   current.onMessage.addListener(message=>{
+    if(port!==current)return;
+    if(message.error){
+     disabled=true;
+     status.textContent=message.error;
+     return;
+    }
+    const {count,viewers,latest,clicks:clickRows=[]}=message;
+    const history=count?'已采集 '+count+' 次':'团队采集箱暂无记录';
+    const online=viewers?' · '+viewers+' 位同事正在浏览':'';
+    const clicked=clickRows.some(row=>!row.mine&&Date.now()-Date.parse(row.at)<300000);
+    const reminder=clicked?' · 同事刚点击采集':'';
+    status.textContent=history+online+reminder;
+    bubble.textContent=(count?'已采集 '+count+' 次':'采购清单')+online+reminder;
+    recent.replaceChildren(...latest.map(row=>make('li','',[row.account,row.owner,row.createdAt,row.publishedShops].filter(Boolean).join(' · '))));
+    clicks.replaceChildren(...clickRows.map(row=>make('li','',(row.mine?'你':row.employee)+' · 已点击采集 · '+new Date(row.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))));
+   });
+   current.onDisconnect.addListener(()=>{
+    if(port!==current||signal.aborted||disabled)return;
+    port=null;
+    status.textContent='采集提醒连接中断，正在重连…';
+    bubble.textContent='采购清单';
+    recent.replaceChildren();
+    clicks.replaceChildren();
+    if(!document.hidden)retry=setTimeout(join,5000);
+   });
+  }
+  signal.addEventListener('abort',leave,{once:true});
+  document.addEventListener('visibilitychange',()=>{
+   if(document.hidden)leave();
+   else join();
+  },{signal});
+  join();
+ }
  if(!task||task.direct){connectionTools.append(retryLookup,settings);body.append(connectionTools)}
  if(!task){
   body.prepend(make('p','title','关联采购清单'));

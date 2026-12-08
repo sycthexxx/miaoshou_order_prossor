@@ -1,20 +1,22 @@
 import {computed,onUnmounted,ref} from 'vue/dist/vue.esm-bundler.js';
 import '../views/costs.css';
+import FileDropzone from './FileDropzone.js';
 
 const receiptURL=(entry,file,kind)=>'/api/workspace/costs/'+entry.id+'/receipt?'+new URLSearchParams({file:file.id,kind});
 const monthFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit'});
 const receiptTypes=['application/pdf','image/png','image/jpeg','image/gif'];
 
 export default {
+ components:{FileDropzone},
  props:{api:Function,shopLabel:Function,kind:{type:String,default:'shop'}},
  emits:['changed','open-change'],
  setup(props,{emit,expose}){
-  const name=ref(''),amount=ref(''),costDate=ref(''),dayOfMonth=ref(''),period=ref('month'),receiptInput=ref(null);
+  const name=ref(''),amount=ref(''),costDate=ref(''),dayOfMonth=ref(''),period=ref('month'),receiptDropzone=ref(null);
   const dialog=ref(null),nameOptions=ref([]),optionsLoading=ref(false),saving=ref(false),saveError=ref('');
   const scope=ref(null),editing=ref(null),shopIndex=ref(-1);
-  const receipts=ref([]),receiptError=ref(''),dragging=ref(false),removedReceipts=ref([]);
+  const receipts=ref([]),receiptError=ref(''),removedReceipts=ref([]);
   const receiptDialog=ref(null),viewedEntry=ref(null),viewedReceiptId=ref(0);
-  let nextReceipt=0,dragDepth=0,optionsRequest=0;
+  let nextReceipt=0,optionsRequest=0;
   const viewedReceipt=computed(()=>{
    const entry=viewedEntry.value;
    const file=entry?.receipts.find(r=>r.id===viewedReceiptId.value);
@@ -55,12 +57,11 @@ export default {
   function clearReceipts(){
    for(const item of receipts.value)if(item.preview)URL.revokeObjectURL(item.preview);
    receipts.value=[];receiptError.value='';
-   if(receiptInput.value)receiptInput.value.value='';
+   receiptDropzone.value?.reset();
   }
   function chooseReceipts(files){
    if(saving.value||!files?.length)return;
-   const incoming=Array.from(files);
-   if(receiptInput.value)receiptInput.value.value='';
+   const incoming=files;
    if(incoming.some(file=>!(receiptTypes.includes(file.type)||(!file.type&&/\.pdf$/i.test(file.name)))||!file.size||file.size>10*1024*1024)){
     receiptError.value='请选择单份 10 MB 以内的 PDF、PNG、JPEG 或 GIF 文件';
     return;
@@ -74,19 +75,6 @@ export default {
   function viewReceipt(entry,file=entry.receipts[0]){
    viewedEntry.value=entry;viewedReceiptId.value=file.id;
    receiptDialog.value.showModal();
-  }
-  function enterDrop(event){
-   if(saving.value||!event.dataTransfer?.types.includes('Files'))return;
-   dragDepth++;
-   dragging.value=true;
-  }
-  function leaveDrop(){
-   dragDepth=Math.max(0,dragDepth-1);
-   dragging.value=dragDepth>0;
-  }
-  function dropReceipt(event){
-   dragDepth=0;dragging.value=false;
-   chooseReceipts(event.dataTransfer?.files);
   }
   onUnmounted(clearReceipts);
   async function openEntry(month,row=null,entry=null){
@@ -111,7 +99,7 @@ export default {
   }
   function closeEntry(){
    if(saving.value)return;
-   optionsRequest++;dialog.value.close();clearReceipts();dragDepth=0;dragging.value=false;
+   optionsRequest++;dialog.value.close();clearReceipts();
    emit('open-change',false);
   }
   async function submit(){
@@ -140,7 +128,7 @@ export default {
    finally{saving.value=false}
   }
   expose({openEntry,viewReceipt});
-  return {name,amount,costDate,dayOfMonth,daysInMonth,period,changePeriod,nonShop,scope,isEmployeeRow,shopIndex,receiptInput,receipts,receiptError,dragging,enterDrop,leaveDrop,dropReceipt,
+  return {name,amount,costDate,dayOfMonth,daysInMonth,period,changePeriod,nonShop,scope,isEmployeeRow,shopIndex,receiptDropzone,receipts,receiptError,
    chooseReceipts,removeUpload,toggleRemoval,saving,saveError,submit,canSubmit,canUseName,receiptTypes,receiptDialog,viewedEntry,viewedReceiptId,
    viewedReceipt,viewReceipt,dialog,closeEntry,editing,removedReceipts,nameOptions,optionsLoading};
  },
@@ -174,14 +162,8 @@ export default {
     <p v-else-if="name&&!optionsLoading&&!canUseName" class="error" role="alert">该成本名称未启用此关联范围，请更换名称或到成本名称管理调整。</p>
     <div class="cost-receipt-field">
      <span class="cost-receipt-label">报销凭据（可选）</span>
-     <div class="cost-receipt-drop" :class="{dragging}" @dragenter.prevent="enterDrop" @dragover.prevent @dragleave.prevent="leaveDrop" @drop.prevent="dropReceipt">
-      <input ref="receiptInput" type="file" :accept="['.pdf',...receiptTypes].join(',')" multiple hidden :disabled="saving" @change="chooseReceipts($event.target.files)">
-      <div class="cost-receipt-copy">
-       <strong>拖放报销凭据到这里</strong>
-       <small>可多选 PDF、PNG、JPEG 或 GIF，单份最大 10 MB</small>
-      </div>
-      <button type="button" class="secondary" :disabled="saving" @click="receiptInput.click()">选择文件</button>
-     </div>
+     <FileDropzone ref="receiptDropzone" title="拖放报销凭据到这里" hint="可多选 PDF、PNG、JPEG 或 GIF，单份最大 10 MB"
+      :accept="['.pdf',...receiptTypes].join(',')" multiple :disabled="saving" @select="chooseReceipts"/>
      <ul v-if="receipts.length||editing?.receipts?.length" class="cost-receipt-files">
       <li v-for="file in editing?.receipts" :key="'saved-'+file.id" :class="{removed:removedReceipts.includes(file.id)}">
        <button type="button" class="text-button" @click="viewReceipt(editing,file)">{{file.name}}</button>

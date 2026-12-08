@@ -19,6 +19,8 @@
    case 'PLUGIN_LOGIN':url='/api/procurement/session/login';method='POST';body={username:message.username,password:message.password};break;
    case 'PLUGIN_LOGOUT':url='/api/logout';method='POST';break;
    case 'GET_WORKSPACE_OFFERS':url='/api/workspace/procurement/offers/'+productId+offerQuery;break;
+   case 'RECORD_COLLECT_CLICK':
+    url='/api/workspace/collect-box/offers/'+encodeURIComponent(productId)+'/clicks';method='POST';body={id:message.id};break;
    case 'GET_PURCHASE_OFFER':
     url='/api/accounts/'+account+'/procurement/offers/'+productId+offerQuery+(message.shop?'&shop='+encodeURIComponent(message.shop):'');
     if('candidateGroup' in message||'candidateKey' in message||'leaseId' in message){
@@ -39,7 +41,7 @@
    default:return;
   }
   const scoped=url.startsWith('/api/accounts/');
-  if(origin!==location.origin||(scoped&&!/^\d+$/.test(account))||((scoped||type==='GET_WORKSPACE_OFFERS')&&!/^\d+$/.test(productId))){
+  if(origin!==location.origin||(scoped&&!/^\d+$/.test(account))||((scoped||type==='GET_WORKSPACE_OFFERS'||type==='RECORD_COLLECT_CLICK')&&!/^\d+$/.test(productId))){
    reply({ok:false,error:'工作台地址或货源标识无效'});return;
   }
   const options={method,credentials:type==='WORKBENCH_USER'?'same-origin':'omit',headers:{},redirect:'error',signal:AbortSignal.timeout(15000)};
@@ -56,6 +58,23 @@
     reply({ok:true,status:r.status,result});
    }).catch(()=>reply({ok:false,error:'无法连接工作台，请检查地址和网络'}));
   return true;
+ });
+ chrome.runtime.onConnect?.addListener(port=>{
+  if(port.name!=='collect-presence'||port.sender?.id!==chrome.runtime.id)return;
+  let socket,closed=false;
+  port.onDisconnect.addListener(()=>{closed=true;socket?.close()});
+  port.onMessage.addListener(({origin,productId,token})=>{
+   if(closed||socket)return;
+   if(origin!==location.origin||!/^\d{1,32}$/.test(productId)||!token){port.disconnect();return}
+   const url=new URL('/api/workspace/collect-box/offers/'+productId+'/ws',location.origin);
+   url.protocol=location.protocol==='https:'?'wss:':'ws:';
+   try{socket=new WebSocket(url,['collect-box-v1',token])}catch{port.disconnect();return}
+   socket.onmessage=event=>{
+    if(closed)return;
+    try{port.postMessage(JSON.parse(event.data))}catch{port.disconnect()}
+   };
+   socket.onclose=()=>{if(!closed)port.disconnect()};
+  });
  });
  async function open(event){
   const a=event.target.closest?.('a[data-op-procurement]');if(!a||!event.isTrusted||(event.type==='click'?event.button!==0:event.button!==1))return;

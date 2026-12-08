@@ -50,6 +50,7 @@ func NewWithRuntimeContext(ctx context.Context, db *sql.DB, dir string, runtime 
 		send(w, 201, map[string]string{"id": id})
 	})
 	g := &browserGateway{db: db, dataDir: dir, runtime: runtime, client: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
+	registerCollectBox(ctx, mux, g)
 	registerAccountSettings(mux, g, notifications.publishShopData)
 	registerUserAdmin(mux, db, notifications.publishShopData)
 	registerRoles(mux, db)
@@ -176,6 +177,8 @@ func NewWithRuntimeContext(ctx context.Context, db *sql.DB, dir string, runtime 
 	})
 	mux.Handle("/", http.FileServer(http.Dir("dist")))
 	auth := &authentication{db: db, sessions: map[string]loginSession{}}
+	registerCollectPresence(mux, auth)
+	registerPluginDownload(mux, db)
 	registerShopOperations(mux, sales, notifications.settlements, auth)
 	registerHostMetrics(ctx, mux, auth)
 	mux.HandleFunc("GET /desktop/{id}/{path...}", func(w http.ResponseWriter, r *http.Request) { g.desktop(w, r, auth) })

@@ -132,7 +132,7 @@ func sessionToken(r *http.Request) (string, bool) {
 
 func procurementSessionAllows(pattern string) bool {
 	switch pattern {
-	case "GET /api/session", "POST /api/logout",
+	case "GET /api/session", "POST /api/logout", collectPresenceRoute, collectClickRoute,
 		"GET /api/workspace/procurement/offers/{offerId}", "GET /api/accounts/{id}/procurement/offers/{offerId}",
 		"GET /api/accounts/{id}/procurement-mappings/{offerId}", "PUT /api/accounts/{id}/procurement-mappings/{offerId}",
 		"POST /api/accounts/{id}/source-supplier/capture", "PUT /api/accounts/{id}/source-status/{offerId}":
@@ -171,6 +171,10 @@ func (a *authentication) protect(mux *http.ServeMux) http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
+		if pattern == collectPresenceRoute && !collectPresenceAuthorization(r) {
+			send(w, http.StatusUnauthorized, map[string]string{"error": "请先登录采购助手"})
+			return
+		}
 		if r.Method != http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/users") || strings.HasPrefix(r.URL.Path, "/api/roles")) {
 			a.accessMu.Lock()
 			defer a.accessMu.Unlock()
@@ -183,6 +187,10 @@ func (a *authentication) protect(mux *http.ServeMux) http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), userContextKey{}, user))
 		if r.Header.Get("Authorization") != "" && !procurementSessionAllows(pattern) {
 			send(w, http.StatusForbidden, map[string]string{"error": "采购助手账号仅可访问采购相关接口"})
+			return
+		}
+		if pattern == collectClickRoute && r.Header.Get("Authorization") == "" {
+			send(w, http.StatusUnauthorized, map[string]string{"error": "请先登录采购助手"})
 			return
 		}
 		var account string

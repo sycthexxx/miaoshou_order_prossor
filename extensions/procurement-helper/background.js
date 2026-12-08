@@ -137,6 +137,11 @@ async function dispatch(message, sender) {
     await chrome.runtime.openOptionsPage();
     return {ok:true};
   }
+  if (message.type === 'RECORD_COLLECT_CLICK') {
+    const session=await readPluginSession();
+    if(!session)throw Error(loginMessage);
+    return relay(session,{type:message.type,productId,id:message.id});
+  }
   return inTab(sender.tab.id, async () => {
     const key = taskKey(sender.tab.id);
     const [session, data] = await Promise.all([readPluginSession(), chrome.storage.session.get(key)]);
@@ -150,6 +155,26 @@ async function dispatch(message, sender) {
   });
 }
 
+chrome.runtime.onConnect?.addListener(port => {
+  if(port.name!=='collect-presence')return;
+  const source=port.sender, productId=offerId(source?.url||'');
+  if(source?.id!==chrome.runtime.id||source.frameId!==0||!source.tab||!productId){port.disconnect();return}
+  let relayPort, closed=false;
+  port.onDisconnect.addListener(()=>{closed=true;relayPort?.disconnect()});
+  void (async()=>{
+    const session=await readPluginSession();
+    if(!session)throw Error(loginMessage);
+    const tab=await workbenchTab(session.origin);
+    await assertSession(session);
+    if(closed)return;
+    relayPort=chrome.tabs.connect(tab.id,{name:'collect-presence',frameId:0});
+    relayPort.onDisconnect.addListener(()=>{if(!closed)port.disconnect()});
+    relayPort.onMessage.addListener(message=>{if(!closed)port.postMessage(message)});
+    relayPort.postMessage({origin:session.origin,productId,token:session.token});
+  })().catch(error=>{
+    if(!closed){port.postMessage({error:error.message});port.disconnect()}
+  });
+});
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   dispatch(message, sender).then(reply, error => reply({ok:false, error:error.message}));
   return true;

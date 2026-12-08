@@ -1,3 +1,4 @@
+import {readCollectBox} from './collect-box.mjs';
 import http from 'node:http';
 import {requestContext as captureRequestContext} from './request-context.mjs';
 import {syncAll} from './sync.mjs';
@@ -81,7 +82,7 @@ const server=http.createServer(async(req,res)=>{
  res.setHeader('Content-Type','application/json');
  const reply=(status,data)=>{res.writeHead(status);res.end(JSON.stringify(data))};
  if(req.headers.authorization!=='Bearer '+token)return reply(403,{error:'禁止访问'});
- const match=req.url.match(/^\/accounts\/([a-f0-9]{32}|[1-9][0-9]*)\/(login|close|status|sync|sync-pending|sync-products|stop-sync|packing|waybill|purchase-lookup|logistics-company|amount-detail|tracking|first-mile-start)$/);if(!match)return reply(404,{error:'接口不存在'});
+ const match=req.url.match(/^\/accounts\/([a-f0-9]{32}|[1-9][0-9]*)\/(login|close|status|sync|sync-pending|sync-products|collect-box|stop-sync|packing|waybill|purchase-lookup|logistics-company|amount-detail|tracking|first-mile-start)$/);if(!match)return reply(404,{error:'接口不存在'});
  const [,id,action]=match;
  if(id!==accountKey)return reply(404,{error:'账户不属于当前容器'});
  try{if(action==='status'&&req.method==='GET'){
@@ -93,7 +94,17 @@ const server=http.createServer(async(req,res)=>{
   }
   return reply(200,view(s));
  }
+ if(sessions.get(id)?.collectBox&&!['status','collect-box'].includes(action))return reply(409,{error:'正在同步妙手采集箱'});
  if(sessions.get(id)?.packing&&action!=='status')return reply(409,{error:'正在提交代打包，请等待结果'});
+ if(action==='collect-box'&&req.method==='POST'){
+  const s=sessions.get(id);
+  if(!s?.context)return reply(409,{error:'请先在工作台打开该账户的妙手浏览器并登录'});
+  if(s.collectBox||s.sync?.state==='running'||s.finishingSync||s.firstMileWriting)return reply(409,{error:'账户正在同步，请稍后重试'});
+  s.collectBox=true;
+  try{return reply(200,{items:await readCollectBox(s.context)})}
+  catch(error){return reply(502,{error:'读取妙手采集箱失败：'+String(error.message).split('\n')[0].slice(0,220)})}
+  finally{s.collectBox=false}
+ }
  if(action==='first-mile-start'&&req.method==='POST'){
   const session=sessions.get(id);
   if(!session?.context||session.state!=='verified')return reply(409,{error:'请先登录妙手并打开订单处理页'});
